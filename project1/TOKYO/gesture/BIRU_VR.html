@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VR Tokyo - BIRU Legacy Edition</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body { margin: 0; padding: 0; background: #000; font-family: 'Inter', sans-serif; overflow: hidden; }
+        #overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: white; z-index: 10; background: rgba(0,0,0,0.85);
+        }
+        #info-card {
+            background: rgba(15, 15, 35, 0.95); backdrop-filter: blur(20px);
+            padding: 40px; border-radius: 30px; border: 1px solid rgba(255, 255, 255, 0.2);
+            text-align: center; max-width: 500px;
+        }
+        h1 { margin: 0 0 20px 0; background: linear-gradient(135deg, #4facfe, #00f2fe); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+        .xr-button {
+            background: linear-gradient(135deg, #4facfe, #00f2fe); border: none;
+            color: black; padding: 20px 40px; border-radius: 15px;
+            cursor: pointer; font-weight: 700; font-size: 1.2em; transition: 0.3s;
+        }
+    </style>
+</head>
+<body>
+    <div id="overlay">
+        <div id="info-card">
+            <h1>🗼 VR Tokyo Immersive</h1>
+            <p><strong>VR操作ガイド</strong><br><br>
+            ✋ <b>時間操作:</b> 右手を左右に動かす。<br>
+            🚶 <b>前進:</b> トリガーを引くか、指をつまむ。<br>
+            🎇 <b>花火:</b> 夜間に花火が上がります。</p>
+            <div id="xr-buttons"></div>
+        </div>
+    </div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+
+        const TIME_START = 6, TIME_END = 22;
+        const SUN_DISTANCE = 800;
+        const MOVE_SPEED = 0.15; 
+        let timeProgress = 0.5; 
+        const fireworks = [];
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 10000);
+        
+        const userGroup = new THREE.Group();
+        userGroup.position.set(0, 0, 100);
+        scene.add(userGroup);
+        userGroup.add(camera);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.xr.enabled = true;
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        const sunLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        sunLight.castShadow = true;
+        scene.add(sunLight);
+        scene.add(new THREE.AmbientLight(0x404040, 0.6));
+
+        // --- 地面 ---
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+        floor.rotation.x = -Math.PI / 2;
+        floor.receiveShadow = true;
+        scene.add(floor);
+
+        // --- 東京タワー (BIRUの構造を完全再現) ---
+        const tokyoTowerGroup = new THREE.Group();
+        const towerHeight = 333;
+        const redMat = new THREE.MeshStandardMaterial({ color: 0xcc0000, emissive: 0xcc0000, emissiveIntensity: 0 });
+        const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0 });
+        
+        // 足
+        const legGeo = new THREE.BoxGeometry(15, towerHeight / 3, 15);
+        for(let x of [-30, 30]) {
+            for(let z of [-30, 30]) {
+                const leg = new THREE.Mesh(legGeo, redMat);
+                leg.position.set(x, towerHeight / 6, z);
+                tokyoTowerGroup.add(leg);
+            }
+        }
+        // メインシリンダー
+        const centerCylinder = new THREE.Mesh(new THREE.CylinderGeometry(8, 8, towerHeight, 32), whiteMat);
+        centerCylinder.position.y = towerHeight / 2;
+        tokyoTowerGroup.add(centerCylinder);
+        // 展望台
+        const obsDeck = new THREE.Mesh(new THREE.CylinderGeometry(25, 25, 12, 32), redMat);
+        obsDeck.position.y = towerHeight * 0.5;
+        tokyoTowerGroup.add(obsDeck);
+        // トップデッキ
+        const topDeck = new THREE.Mesh(new THREE.CylinderGeometry(15, 15, 8, 32), whiteMat);
+        topDeck.position.y = towerHeight * 0.75;
+        tokyoTowerGroup.add(topDeck);
+        // アンテナ
+        const antenna = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.5, towerHeight * 0.2, 8), redMat);
+        antenna.position.y = towerHeight * 0.9 + (towerHeight * 0.1);
+        tokyoTowerGroup.add(antenna);
+
+        tokyoTowerGroup.position.set(0, 0, -150);
+        tokyoTowerGroup.scale.set(0.6, 0.6, 0.6); // VR用に少しスケールダウン
+        scene.add(tokyoTowerGroup);
+
+        // --- ビル群 ---
+        const buildings = [];
+        const colors = [0x6a5acd, 0x4CAF50, 0xFF9800];
+        for (let i = 0; i < 280; i++) {
+            const h = 50 + Math.random() * 400;
+            const b = new THREE.Mesh(
+                new THREE.BoxGeometry(20, h, 20),
+                new THREE.MeshStandardMaterial({ color: colors[i % 3], emissive: colors[i % 3], emissiveIntensity: 0 })
+            );
+            const dist = 120 + Math.random() * 900;
+            const angle = Math.random() * Math.PI * 2;
+            b.position.set(Math.cos(angle) * dist, h / 2, Math.sin(angle) * dist);
+            b.castShadow = true; b.receiveShadow = true;
+            scene.add(b);
+            buildings.push(b);
+        }
+
+        // --- 手の検出インジケーター ---
+        const handMarker = new THREE.Mesh(
+            new THREE.SphereGeometry(0.06, 16, 16),
+            new THREE.MeshBasicMaterial({ color: 0x00f2fe, transparent: true, opacity: 0.9 })
+        );
+        handMarker.visible = false;
+        scene.add(handMarker);
+
+        // --- UIパネル ---
+        function createUIPanel(w, h, size) {
+            const canvas = document.createElement('canvas');
+            canvas.width = w; canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            const tex = new THREE.CanvasTexture(canvas);
+            const panel = new THREE.Mesh(
+                new THREE.PlaneGeometry(size, size * (h / w)),
+                new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide })
+            );
+            return { panel, ctx, tex, canvas };
+        }
+
+        const infoUI = createUIPanel(512, 512, 1.4);
+        infoUI.panel.position.set(-1.8, 0.8, -2.5);
+        infoUI.panel.rotation.y = 0.4;
+        camera.add(infoUI.panel);
+
+        const clockUI = createUIPanel(512, 200, 1.1);
+        clockUI.panel.position.set(0, 1.7, -2.5);
+        camera.add(clockUI.panel);
+
+        function updateUI(timeStr, night, detected) {
+            clockUI.ctx.clearRect(0, 0, 512, 200);
+            clockUI.ctx.fillStyle = 'rgba(0,0,0,0.85)';
+            clockUI.ctx.roundRect(10, 10, 492, 180, 40); clockUI.ctx.fill();
+            clockUI.ctx.fillStyle = detected ? '#00f2fe' : '#fff'; 
+            clockUI.ctx.font = 'bold 90px monospace'; clockUI.ctx.textAlign = 'center';
+            clockUI.ctx.fillText(timeStr, 256, 125);
+            clockUI.tex.needsUpdate = true;
+
+            infoUI.ctx.clearRect(0, 0, 512, 512);
+            infoUI.ctx.fillStyle = 'rgba(0,0,0,0.7)';
+            infoUI.ctx.roundRect(10, 10, 492, 492, 40); infoUI.ctx.fill();
+            infoUI.ctx.strokeStyle = detected ? '#00f2fe' : '#ff0055'; 
+            infoUI.ctx.lineWidth = 10; infoUI.ctx.stroke();
+            infoUI.ctx.fillStyle = '#fff'; infoUI.ctx.font = 'bold 34px sans-serif';
+            infoUI.ctx.fillText('🗼 TOKYO VR WORLD', 50, 80);
+            infoUI.ctx.fillStyle = detected ? '#00ff00' : '#ff0055';
+            infoUI.ctx.font = 'bold 28px sans-serif';
+            infoUI.ctx.fillText(detected ? '✅ 手を検出中' : '❌ 手を探しています', 50, 140);
+            infoUI.ctx.fillStyle = '#fff'; infoUI.ctx.font = '24px sans-serif';
+            infoUI.ctx.fillText('✋ 右手を左右に動かして時間を操作', 50, 220);
+            infoUI.ctx.fillText('👆 トリガーで空中を前進', 50, 270);
+            if(night > 0.8) {
+                infoUI.ctx.fillStyle = '#ff0'; infoUI.ctx.font = 'bold 30px sans-serif';
+                infoUI.ctx.fillText('🎆 花火打ち上げ中！', 50, 440);
+            }
+            infoUI.tex.needsUpdate = true;
+        }
+
+        // --- BIRUスタイルの花火 ---
+        function createFirework() {
+            const group = new THREE.Group();
+            const colorChoices = [0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff, 0x00ffff];
+            const color = new THREE.Color(colorChoices[Math.floor(Math.random() * colorChoices.length)]);
+            const particleCount = 200;
+            const geo = new THREE.SphereGeometry(0.5, 6, 6);
+            
+            for (let i = 0; i < particleCount; i++) {
+                const p = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: color, transparent: true }));
+                const speed = 12 + Math.random() * 15;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.random() * Math.PI;
+                p.userData.vel = new THREE.Vector3(
+                    Math.sin(phi) * Math.cos(theta) * speed,
+                    Math.sin(phi) * Math.sin(theta) * speed,
+                    Math.cos(phi) * speed
+                );
+                group.add(p);
+            }
+            // ユーザーの前方30m〜70m付近で爆発
+            const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            const pos = userGroup.position.clone()
+                .add(forward.multiplyScalar(40 + Math.random() * 30))
+                .add(new THREE.Vector3((Math.random()-0.5)*40, 60 + Math.random()*40, (Math.random()-0.5)*40));
+            
+            group.position.copy(pos);
+            group.userData.life = 1.0;
+            scene.add(group);
+            fireworks.push(group);
+        }
+
+        // --- メインループ ---
+        const clock = new THREE.Clock();
+        renderer.setAnimationLoop(() => {
+            const delta = clock.getDelta();
+            const session = renderer.xr.getSession();
+            let handInFrame = false;
+
+            if (session) {
+                for (const source of session.inputSources) {
+                    // 自動前進
+                    if (source.gamepad && (source.gamepad.buttons[0].pressed || source.gamepad.buttons[1]?.pressed)) {
+                        const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+                        dir.y = 0;
+                        userGroup.position.add(dir.multiplyScalar(MOVE_SPEED));
+                    }
+                    // ハンドトラッキング
+                    if (source.hand) {
+                        const wrist = source.hand.get('wrist');
+                        if (wrist) {
+                            const frame = renderer.xr.getFrame();
+                            const pose = frame.getJointPose(wrist, renderer.xr.getReferenceSpace());
+                            if (pose) {
+                                handInFrame = true;
+                                handMarker.visible = true;
+                                handMarker.position.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z);
+                                // 時間操作
+                                timeProgress = THREE.MathUtils.clamp((pose.transform.position.x + 0.6) / 1.2, 0, 1);
+                            }
+                        }
+                    }
+                }
+            }
+            if(!handInFrame) handMarker.visible = false;
+
+            const currentHour = TIME_START + (timeProgress * (TIME_END - TIME_START));
+            const timeStr = `${Math.floor(currentHour).toString().padStart(2,'0')}:${Math.floor((currentHour%1)*60).toString().padStart(2,'0')}`;
+            const angle = (timeProgress * Math.PI) - (Math.PI / 2);
+            const night = Math.max(0, Math.sin(angle + Math.PI));
+
+            updateUI(timeStr, night, handInFrame);
+
+            sunLight.position.set(Math.cos(angle) * SUN_DISTANCE, Math.sin(angle) * SUN_DISTANCE, 0);
+            scene.background = new THREE.Color().setHSL(0.6, 0.4, 0.05 + (1 - night) * 0.3);
+            
+            // 夜間の発光調整
+            buildings.forEach(b => b.material.emissiveIntensity = night * 2.5);
+            redMat.emissiveIntensity = night * 3;
+            whiteMat.emissiveIntensity = night * 1.5;
+
+            // 花火更新
+            if (night > 0.82 && Math.random() < 0.05) createFirework();
+            for (let i = fireworks.length - 1; i >= 0; i--) {
+                const f = fireworks[i];
+                f.userData.life -= delta * 0.5;
+                f.children.forEach(p => {
+                    p.position.add(p.userData.vel.clone().multiplyScalar(delta));
+                    p.material.opacity = f.userData.life;
+                });
+                if (f.userData.life <= 0) { scene.remove(f); fireworks.splice(i, 1); }
+            }
+            renderer.render(scene, camera);
+        });
+
+        // 起動ボタン
+        if ('xr' in navigator) {
+            navigator.xr.isSessionSupported('immersive-vr').then((sup) => {
+                if (sup) {
+                    const b = document.createElement('button');
+                    b.className = 'xr-button'; b.textContent = '東京 VR 散歩を開始';
+                    b.onclick = () => {
+                        navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] })
+                        .then(s => { renderer.xr.setSession(s); document.getElementById('overlay').style.display='none'; });
+                    };
+                    document.getElementById('xr-buttons').appendChild(b);
+                }
+            });
+        }
+    </script>
+</body>
+</html>

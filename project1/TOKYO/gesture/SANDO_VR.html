@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VR SANDO - Stable & Realistic Edition</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body { margin: 0; padding: 0; background: #000; font-family: 'Inter', sans-serif; overflow: hidden; }
+        #overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: white; z-index: 100; background: rgba(0,0,0,0.85);
+        }
+        #info-card {
+            background: rgba(30, 10, 10, 0.95); backdrop-filter: blur(20px);
+            padding: 40px; border-radius: 30px; border: 1px solid rgba(255, 255, 255, 0.2);
+            text-align: center; max-width: 500px;
+        }
+        .xr-button {
+            background: linear-gradient(135deg, #ff416c, #ff4b2b); border: none;
+            color: white; padding: 20px 40px; border-radius: 15px;
+            cursor: pointer; font-weight: 700; font-size: 1.2em; transition: 0.3s;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.3);
+        }
+    </style>
+</head>
+<body>
+    <div id="overlay">
+        <div id="info-card">
+            <h1>⛩️ VR SANDO STABLE</h1>
+            <p>浅草の街並みを再現した安定版VRです。<br>
+            <small>Quest等のVRゴーグルで起動してください。</small></p>
+            <div id="xr-buttons"></div>
+        </div>
+    </div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+
+        // --- 設定値 ---
+        const TIME_START = 6, TIME_END = 22;
+        const STREET_WIDTH = 150;
+        const STREET_LENGTH = 1200;
+        const MOVE_SPEED_MAX = 0.2;
+        const SUN_DISTANCE = 800;
+
+        let timeProgress = 0.5;
+        let weatherState = "晴れ";
+        let snowIntensity = 0;
+        let rainIntensity = 0;
+
+        // --- シーン構築 ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 3000);
+        const userGroup = new THREE.Group();
+        userGroup.position.set(0, 0, 50);
+        scene.add(userGroup);
+        userGroup.add(camera);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.xr.enabled = true;
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        const sunLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        sunLight.castShadow = true;
+        scene.add(sunLight);
+        scene.add(new THREE.AmbientLight(0x404040, 1.5));
+
+        // --- デザイン再現 (SANDO.html) ---
+        // 地面
+        const ground = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: 0x3a3a3a }));
+        ground.rotation.x = -Math.PI / 2;
+        scene.add(ground);
+
+        // 石畳の参道
+        const path = new THREE.Mesh(new THREE.BoxGeometry(STREET_WIDTH / 2, 0.5, STREET_LENGTH + 400), new THREE.MeshStandardMaterial({ color: 0x6a6a6a }));
+        path.position.set(0, 0.25, STREET_LENGTH / 2);
+        scene.add(path);
+
+        // 雷門
+        const createGate = (z) => {
+            const gate = new THREE.Group();
+            const redMat = new THREE.MeshStandardMaterial({ color: 0xFF0000, roughness: 0.6 });
+            const p1 = new THREE.Mesh(new THREE.BoxGeometry(10, 100, 10), redMat); p1.position.set(-60, 50, 0);
+            const p2 = p1.clone(); p2.position.x = 60;
+            const beam = new THREE.Mesh(new THREE.BoxGeometry(120, 10, 30), new THREE.MeshStandardMaterial({color: 0x8B4513})); beam.position.y = 105;
+            const lantern = new THREE.Mesh(new THREE.CylinderGeometry(15, 20, 30, 32), new THREE.MeshStandardMaterial({ color: 0xDC143C, emissive: 0xFF4500, emissiveIntensity: 2 }));
+            lantern.position.set(0, 70, 0);
+            gate.add(p1, p2, beam, lantern);
+            gate.position.z = z;
+            return gate;
+        };
+        scene.add(createGate(0)); // 雷門
+        scene.add(createGate(STREET_LENGTH)); // 本堂前
+
+        // 建物群の生成
+        const buildings = [];
+        const buildingTypes = [
+            { name: 'TraditionalHouse', color: 0x8B4513, emissive: 0xFFEFD5 },
+            { name: 'ShopOrStall', color: 0xFF6347, emissive: 0xFFD700 },
+            { name: 'PublicFacility', color: 0xB0C4DE, emissive: 0xADD8E6 }
+        ];
+
+        for (let i = 0; i < 80; i++) {
+            const type = buildingTypes[i % 3];
+            const h = 40 + Math.random() * 80;
+            const b = new THREE.Mesh(
+                new THREE.BoxGeometry(25, h, 25),
+                new THREE.MeshStandardMaterial({ color: type.color, emissive: type.emissive, emissiveIntensity: 0 })
+            );
+            const side = Math.random() < 0.5 ? 1 : -1;
+            b.position.set(side * (STREET_WIDTH / 2 + 30), h / 2, 100 + Math.random() * (STREET_LENGTH - 200));
+            scene.add(b);
+            buildings.push({ mesh: b, type: type });
+        }
+
+        // 天候エフェクト
+        const snowGeo = new THREE.BufferGeometry();
+        const snowPos = new Float32Array(2500 * 3);
+        for(let i=0; i<2500*3; i++) snowPos[i] = (Math.random()-0.5) * 800;
+        snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+        const snow = new THREE.Points(snowGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.6, transparent: true, opacity: 0 }));
+        scene.add(snow);
+
+        // --- UIシステム ---
+        const uiCanvas = document.createElement('canvas');
+        uiCanvas.width = 512; uiCanvas.height = 640;
+        const uiCtx = uiCanvas.getContext('2d');
+        const uiTex = new THREE.CanvasTexture(uiCanvas);
+        const uiMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.5), new THREE.MeshBasicMaterial({ map: uiTex, transparent: true }));
+        uiMesh.position.set(-1.8, 1.2, -2.5); uiMesh.rotation.y = 0.3;
+        camera.add(uiMesh);
+
+        function updateUI(timeStr, detected) {
+            uiCtx.clearRect(0, 0, 512, 640);
+            uiCtx.fillStyle = 'rgba(20, 10, 10, 0.9)';
+            uiCtx.roundRect(0, 0, 512, 640, 40); uiCtx.fill();
+            uiCtx.fillStyle = '#fff'; uiCtx.font = 'bold 40px sans-serif';
+            uiCtx.fillText('⛩️ VR SANDO INFO', 40, 80);
+            uiCtx.font = 'bold 80px monospace'; uiCtx.fillStyle = '#ff4b2b';
+            uiCtx.fillText(timeStr, 40, 180);
+            uiCtx.font = '24px sans-serif'; uiCtx.fillStyle = '#ccc';
+            uiCtx.fillText('✋ 右手左右: 時間操作', 40, 260);
+            uiCtx.fillText('🤌 つまむ: 指先で前進/後退', 40, 310);
+            uiCtx.fillText('👊 右拳: 雪 / 👏 両手接近: 雨', 40, 360);
+            uiCtx.fillStyle = '#aaa'; uiCtx.fillText('【建物の種類】', 40, 430);
+            uiCtx.fillStyle = '#8B4513'; uiCtx.fillText('■ 伝統家屋', 40, 470);
+            uiCtx.fillStyle = '#FF6347'; uiCtx.fillText('■ 店舗/屋台', 40, 510);
+            uiCtx.fillStyle = '#B0C4DE'; uiCtx.fillText('■ 公共施設', 40, 550);
+            uiCtx.fillStyle = '#00f2fe'; uiCtx.font = 'bold 32px sans-serif';
+            uiCtx.fillText('天候: ' + weatherState, 40, 610);
+            uiTex.needsUpdate = true;
+        }
+
+        // --- ハンドトラッキングロジック ---
+        const handFactory = new XRHandModelFactory();
+        const handL = renderer.xr.getHand(0);
+        const handR = renderer.xr.getHand(1);
+        handL.add(handFactory.createHandModel(handL, 'mesh'));
+        handR.add(handFactory.createHandModel(handR, 'mesh'));
+        scene.add(handL, handR);
+
+        const getPinchFactor = (hand) => {
+            if (!hand || !hand.joints['index-finger-tip'] || !hand.joints['thumb-tip']) return 0;
+            const dist = hand.joints['index-finger-tip'].position.distanceTo(hand.joints['thumb-tip'].position);
+            return dist < 0.03 ? (0.03 - dist) * 50 : 0; // 近いほど数値が大きくなる
+        };
+
+        const isFist = (hand) => {
+            if (!hand || !hand.joints['middle-finger-tip']) return false;
+            return hand.joints['middle-finger-tip'].position.y < hand.joints['middle-finger-phalanx-proximal'].position.y;
+        };
+
+        // --- 安定したメインレンダリングループ ---
+        renderer.setAnimationLoop(() => {
+            const session = renderer.xr.getSession();
+            const delta = 0.016; // 60fps 固定計算
+            let detected = false;
+
+            if (session) {
+                const frame = renderer.xr.getFrame();
+                const refSpace = renderer.xr.getReferenceSpace();
+
+                // 1. スムーズな移動ロジック
+                const pinchR = getPinchFactor(handR);
+                const pinchL = getPinchFactor(handL);
+                
+                if (pinchR > 0.1) {
+                    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+                    dir.y = 0; userGroup.position.add(dir.multiplyScalar(MOVE_SPEED_MAX * pinchR));
+                }
+                if (pinchL > 0.1) {
+                    const dir = new THREE.Vector3(0, 0, 1).applyQuaternion(camera.quaternion);
+                    dir.y = 0; userGroup.position.add(dir.multiplyScalar(MOVE_SPEED_MAX * pinchL));
+                }
+
+                // 2. 時間操作 (右手首のX位置)
+                const wrist = handR.joints['wrist'];
+                if (wrist) {
+                    const pose = frame.getJointPose(wrist, refSpace);
+                    if (pose) {
+                        detected = true;
+                        timeProgress = THREE.MathUtils.clamp((pose.transform.position.x + 0.6) / 1.2, 0, 1);
+                    }
+                }
+
+                // 3. ジェスチャー操作 (天候)
+                if (isFist(handR)) {
+                    weatherState = "雪 ❄️";
+                } else if (handL.joints['wrist'] && handR.joints['wrist']) {
+                    const dist = handL.joints['wrist'].position.distanceTo(handR.joints['wrist'].position);
+                    weatherState = (dist < 0.15) ? "雨 ☔" : "晴れ ☀️";
+                }
+            }
+
+            // 環境更新
+            const currentHour = TIME_START + (timeProgress * (TIME_END - TIME_START));
+            const timeStr = `${Math.floor(currentHour).toString().padStart(2,'0')}:${Math.floor((currentHour%1)*60).toString().padStart(2,'0')}`;
+            const nightFactor = Math.max(0, Math.sin((timeProgress * Math.PI) + Math.PI / 2));
+            
+            sunLight.position.set(Math.cos(timeProgress * Math.PI) * SUN_DISTANCE, Math.sin(timeProgress * Math.PI) * SUN_DISTANCE, 0);
+            scene.background = new THREE.Color().setHSL(0.6, 0.4, 0.1 + (1 - nightFactor) * 0.4);
+            
+            buildings.forEach(b => {
+                b.mesh.material.emissiveIntensity = nightFactor * 2.5;
+            });
+
+            // 天候アニメーション
+            snowIntensity += (weatherState.includes("雪") ? 0.05 : -0.05);
+            snowIntensity = THREE.MathUtils.clamp(snowIntensity, 0, 1);
+            snow.material.opacity = snowIntensity;
+            if (snowIntensity > 0) {
+                const pos = snow.geometry.attributes.position.array;
+                for(let i=1; i<pos.length; i+=3) { pos[i]-=1.2; if(pos[i]<0) pos[i]=600; }
+                snow.geometry.attributes.position.needsUpdate = true;
+            }
+
+            updateUI(timeStr, detected);
+            renderer.render(scene, camera);
+        });
+
+        // 起動処理
+        if (navigator.xr) {
+            navigator.xr.isSessionSupported('immersive-vr').then(supported => {
+                if (supported) {
+                    const btn = document.createElement('button');
+                    btn.className = 'xr-button'; btn.textContent = 'VR商店街を開始';
+                    btn.onclick = () => {
+                        navigator.xr.requestSession('immersive-vr', { 
+                            optionalFeatures: ['local-floor', 'hand-tracking'] 
+                        }).then(s => { 
+                            renderer.xr.setSession(s); 
+                            document.getElementById('overlay').style.display = 'none'; 
+                        });
+                    };
+                    document.getElementById('xr-buttons').appendChild(btn);
+                }
+            });
+        }
+    </script>
+</body>
+</html>

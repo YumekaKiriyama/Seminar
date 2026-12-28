@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D浅草花やしき「シラサギ」 - 両手ピース操作</title>
+    <style>
+        /* ========================================
+           CSS: スタイル設定 (変更なし)
+           ======================================== */
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #f0f0f0; 
+        }
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+        
+        #video {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 160px; 
+            height: 120px;
+            border: 3px solid #666;
+            border-radius: 8px;
+            z-index: 10;
+            transform: scaleX(-1);
+        }
+        
+        #hand-status {
+            position: absolute;
+            bottom: 160px;
+            right: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 8px 12px;
+            border-radius: 8px;
+            font-size: 14px;
+            z-index: 10;
+        }
+        
+        .detected {
+            background: rgba(0, 150, 0, 0.7) !important;
+        }
+        
+        #info-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #333;
+            background: rgba(255, 255, 255, 0.8);
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            z-index: 10;
+            max-width: 350px;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">
+        🤚 カメラとAIモデルを読み込み中...<br>
+        <small>カメラへのアクセスを許可してください</small>
+    </div>
+    
+    <div id="info-overlay">
+        ✌️ <strong>浅草花やしき「シラサギ」を両手ピースで操作</strong><br>
+        <strong>両手</strong>で<strong>ピースサイン</strong>をカメラに映すと<strong>回転・昇降</strong>を開始します。<br>
+        <small>サインを解除するか手を隠すと停止します。</small>
+    </div>
+    
+    <div id="hand-status">
+        ❌ 両手ピースを検出していません
+    </div>
+
+    <video id="video" autoplay playsinline></video>
+    
+    <canvas id="canvas"></canvas>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    
+    <script>
+        // ========================================
+        // 1. 設定値の調整
+        // ========================================
+        
+        const TOWER_RADIUS = 15;         
+        const TOWER_HEIGHT = 40;         
+        const RIDE_SIZE = 4;             
+
+        const NUM_RIDES = 4;             
+        const LIFT_SWING_HEIGHT = 10;    
+        const BASE_RIDE_HEIGHT = 10;     
+        const ARM_LENGTH = TOWER_RADIUS * 0.9; 
+
+        // MediaPipe 関連の変数
+        let handDetected = false; // ⭐ 変更: mouthOpen -> handDetected (両手ピース検出用)
+        
+        // ⭐ ピースサイン検出のための設定
+        // ピースサイン: 指先(Y座標)が付け根(Y座標)より上にあること (Y座標は画面上部が0、下部が1)
+        const TIP_INDEX = 8;     // 人差し指の先端
+        const TIP_MIDDLE = 12;   // 中指の先端
+        const TIP_RING = 16;     // 薬指の先端
+        const TIP_PINKY = 20;    // 小指の先端
+        const BASE_WRIST = 0;    // 手首
+
+        const TARGET_SPEED = 0.02;       
+        let currentRotationSpeed = 0;    
+        const ACCELERATION = 0.1;        
+        const DECELERATION_RATE = 0.05;  
+
+        // ========================================
+        // 2. Three.jsの基本セットアップ (変更なし)
+        // ========================================
+        
+        const scene = new THREE.Scene();
+        const canvas = document.getElementById('canvas');
+        
+        const camera = new THREE.PerspectiveCamera(
+            60, 
+            window.innerWidth / window.innerHeight,
+            0.1,
+            2000 
+        );
+        camera.position.set(TOWER_RADIUS * 3.5, TOWER_HEIGHT * 0.7, TOWER_RADIUS * 3.5); 
+        camera.lookAt(0, TOWER_HEIGHT * 0.5, 0); 
+        
+        const renderer = new THREE.WebGLRenderer({ 
+            canvas: canvas,
+            antialias: true
+        });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setClearColor(0x87ceeb); 
+        renderer.shadowMap.enabled = true; 
+        
+        // ========================================
+        // 3. 環境と照明 (変更なし)
+        // ========================================
+        
+        const light = new THREE.DirectionalLight(0xffffff, 2); 
+        light.position.set(100, 200, 100);
+        light.castShadow = true; 
+        light.shadow.mapSize.width = 2048; 
+        light.shadow.mapSize.height = 2048;
+        light.shadow.camera.left = -200;
+        light.shadow.camera.right = 200;
+        light.shadow.camera.top = 200;
+        light.shadow.camera.bottom = -200;
+        light.shadow.camera.near = 0.5;
+        light.shadow.camera.far = 500;
+        scene.add(light);
+        
+        const ambientLight = new THREE.AmbientLight(0x404040, 0.8); 
+        scene.add(ambientLight);
+        
+        const groundGeometry = new THREE.PlaneGeometry(1000, 1000); 
+        const groundMaterial = new THREE.MeshStandardMaterial({ 
+            color: 0x3d6a21, 
+            roughness: 0.8,
+            metalness: 0.1
+        });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true; 
+        scene.add(ground);
+
+        const floorGeometry = new THREE.CylinderGeometry(TOWER_RADIUS + 8, TOWER_RADIUS + 8, 1, 64);
+        const floorMaterial = new THREE.MeshPhongMaterial({ color: 0x6495ED, specular: 0xaaaaaa, shininess: 30 }); 
+        const floor = new THREE.Mesh(floorGeometry, floorMaterial);
+        floor.position.y = 0.5;
+        floor.receiveShadow = true;
+        scene.add(floor);
+
+        // ========================================
+        // 4. シラサギタワーの作成 (変更なし)
+        // ========================================
+        
+        const towerGroup = new THREE.Group(); 
+        towerGroup.position.set(0, 0, 0); 
+        scene.add(towerGroup);
+
+        const metalMaterial = new THREE.MeshPhongMaterial({ color: 0x999999, specular: 0xffffff, shininess: 100 }); 
+        const redMaterial = new THREE.MeshPhongMaterial({ color: 0xcc0000, specular: 0xffffff, shininess: 50 }); 
+        const grayMaterial = new THREE.MeshPhongMaterial({ color: 0x555555, specular: 0xaaaaaa, shininess: 30 }); 
+        const blueSeatMaterial = new THREE.MeshPhongMaterial({ color: 0x4169E1, specular: 0xffffff, shininess: 70 }); 
+        const whiteRoofMaterial = new THREE.MeshPhongMaterial({ color: 0xffffff, specular: 0xeeeeee, shininess: 80 }); 
+
+        const centerPoleBottomGeometry = new THREE.CylinderGeometry(TOWER_RADIUS * 0.3, TOWER_RADIUS * 0.3, TOWER_HEIGHT * 0.7, 32);
+        const centerPoleBottom = new THREE.Mesh(centerPoleBottomGeometry, redMaterial);
+        centerPoleBottom.position.y = TOWER_HEIGHT * 0.35 + 1; 
+        towerGroup.add(centerPoleBottom);
+
+        const centerPoleTopGeometry = new THREE.CylinderGeometry(TOWER_RADIUS * 0.25, TOWER_RADIUS * 0.25, TOWER_HEIGHT * 0.3, 32);
+        const centerPoleTop = new THREE.Mesh(centerPoleTopGeometry, grayMaterial);
+        centerPoleTop.position.y = TOWER_HEIGHT * 0.7 + 1 + TOWER_HEIGHT * 0.15;
+        towerGroup.add(centerPoleTop);
+
+        const poleRoofGeometry = new THREE.ConeGeometry(TOWER_RADIUS * 0.4, TOWER_RADIUS * 0.8, 32);
+        const poleRoof = new THREE.Mesh(poleRoofGeometry, grayMaterial);
+        poleRoof.position.y = TOWER_HEIGHT + 1 + TOWER_RADIUS * 0.4;
+        towerGroup.add(poleRoof);
+
+        const rotatingMechanism = new THREE.Group();
+        rotatingMechanism.position.y = BASE_RIDE_HEIGHT; 
+        towerGroup.add(rotatingMechanism);
+
+        function createRide() {
+            const rideGroup = new THREE.Group();
+            
+            const seatBaseGeometry = new THREE.CylinderGeometry(RIDE_SIZE * 0.4, RIDE_SIZE * 0.5, RIDE_SIZE * 0.5, 16);
+            const seatBase = new THREE.Mesh(seatBaseGeometry, blueSeatMaterial);
+            seatBase.castShadow = true;
+            rideGroup.add(seatBase);
+
+            const backrestGeometry = new THREE.BoxGeometry(RIDE_SIZE * 0.8, RIDE_SIZE * 0.6, RIDE_SIZE * 0.2);
+            const backrest = new THREE.Mesh(backrestGeometry, blueSeatMaterial);
+            backrest.position.y = RIDE_SIZE * 0.25;
+            backrest.position.z = RIDE_SIZE * 0.3;
+            backrest.castShadow = true;
+            rideGroup.add(backrest);
+
+            const roofGeometry = new THREE.ConeGeometry(RIDE_SIZE * 1.2, RIDE_SIZE * 0.8, 16);
+            const roof = new THREE.Mesh(roofGeometry, whiteRoofMaterial);
+            roof.position.y = RIDE_SIZE * 1.2;
+            roof.castShadow = true;
+            rideGroup.add(roof);
+
+            return rideGroup;
+        }
+
+        for (let i = 0; i < NUM_RIDES; i++) {
+            const angle = (i / NUM_RIDES) * Math.PI * 2;
+            
+            const armGeometry = new THREE.BoxGeometry(ARM_LENGTH, RIDE_SIZE * 0.2, RIDE_SIZE * 0.2);
+            const arm = new THREE.Mesh(armGeometry, metalMaterial);
+            arm.position.x = ARM_LENGTH / 2; 
+
+            const rideMountPoint = new THREE.Group();
+            rideMountPoint.add(arm);
+
+            const rideMesh = createRide();
+            rideMesh.position.x = ARM_LENGTH; 
+            rideMountPoint.add(rideMesh);
+            
+            rideMountPoint.rotation.y = angle; 
+            
+            rideMountPoint.userData.isRide = true; 
+            rideMountPoint.userData.animationOffset = angle; 
+
+            rotatingMechanism.add(rideMountPoint);
+        }
+
+        // ========================================
+        // 5. MediaPipe Hands/Faceの統合と制御 (両手ピース検出に変更)
+        // ========================================
+        
+        const videoElement = document.getElementById('video');
+        const loadingElement = document.getElementById('loading');
+        const handStatusElement = document.getElementById('hand-status'); 
+        
+        const hands = new Hands({
+            locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }
+        });
+        
+        hands.setOptions({
+            maxNumHands: 2, // ⭐ 両手の検出を有効に
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7, 
+            minTrackingConfidence: 0.7,
+            enableFaceGeometry: false, // 顔の検出は無効に
+            maxNumFaces: 0
+        });
+
+        // ⭐ ピースサイン判定関数
+        function isPeaceSign(landmarks) {
+            // Y軸は画面上部が0、下部が1。数字が小さいほど上にある。
+            
+            // 1. 人差し指と中指の先端が、手首(0)や他の指(薬指、小指)の先端よりも上にあること
+            const isIndexUp = landmarks[TIP_INDEX].y < landmarks[TIP_RING].y && landmarks[TIP_INDEX].y < landmarks[BASE_WRIST].y;
+            const isMiddleUp = landmarks[TIP_MIDDLE].y < landmarks[TIP_RING].y && landmarks[TIP_MIDDLE].y < landmarks[BASE_WRIST].y;
+
+            // 2. 薬指と小指の先端が、人差し指や中指の付け根(6, 10)よりも下にあること（曲がっている状態）
+            const isRingDown = landmarks[TIP_RING].y > landmarks[6].y;
+            const isPinkyDown = landmarks[TIP_PINKY].y > landmarks[10].y;
+            
+            // 3. 人差し指と中指の先端が互いに近いこと (ピースサインの形を簡略化するため、一旦無視)
+            
+            return isIndexUp && isMiddleUp && isRingDown && isPinkyDown;
+        }
+
+        
+        hands.onResults((results) => {
+            // ⭐ 両手のランドマークをチェック
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length === 2) {
+                
+                const hand1Landmarks = results.multiHandLandmarks[0];
+                const hand2Landmarks = results.multiHandLandmarks[1];
+                
+                const isHand1Peace = isPeaceSign(hand1Landmarks);
+                const isHand2Peace = isPeaceSign(hand2Landmarks);
+                
+                // 両方の手でピースサインが検出された場合
+                if (isHand1Peace && isHand2Peace) {
+                    handDetected = true;
+                    handStatusElement.textContent = `✅ 両手ピースを検出！ (動作中)`;
+                    handStatusElement.classList.add('detected');
+                } else {
+                    handDetected = false;
+                    handStatusElement.textContent = `✌️ 両手でピースしてください`;
+                    handStatusElement.classList.remove('detected');
+                }
+                
+            } else {
+                handDetected = false;
+                handStatusElement.textContent = '❌ 両手を検出していません';
+                handStatusElement.classList.remove('detected');
+            }
+        });
+        
+        // Webカメラの起動
+        const camera_mediapipe = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        
+        camera_mediapipe.start().then(() => {
+            loadingElement.style.display = 'none';
+            console.log('カメラとAIモデルの準備完了！');
+        }).catch((error) => {
+            loadingElement.innerHTML = '⚠️ カメラの起動に失敗しました<br><small>' + error.message + '</small>';
+            console.error('カメラエラー:', error);
+        });
+
+        // ========================================
+        // 6. アニメーションループ (回転と昇降を制御)
+        // ========================================
+        
+        const clock = new THREE.Clock(); 
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const delta = clock.getDelta(); 
+            const elapsedTime = clock.getElapsedTime(); 
+            
+            let desiredSpeed = 0;
+            
+            if (handDetected) {
+                // ✅ 両手ピース検出時: 目標速度に向かって加速
+                desiredSpeed = TARGET_SPEED;
+                currentRotationSpeed += (desiredSpeed - currentRotationSpeed) * ACCELERATION * delta * 60; 
+            } else {
+                // ❌ 検出失敗時: 減速して停止
+                if (currentRotationSpeed > 0) {
+                    currentRotationSpeed = Math.max(0, currentRotationSpeed - DECELERATION_RATE * delta * 60);
+                } else {
+                    currentRotationSpeed = 0; // 完全停止
+                }
+            }
+
+            // 最終的な回転を適用
+            rotatingMechanism.rotation.y -= currentRotationSpeed; 
+            
+            // 🎢 乗り物の昇降アニメーションの制御
+            let targetY = BASE_RIDE_HEIGHT;
+            
+            if (currentRotationSpeed > 0.001) { 
+                 // 動作中: サイン波に基づいてY位置を昇降させる
+                 targetY = BASE_RIDE_HEIGHT + (LIFT_SWING_HEIGHT / 2) + Math.sin(elapsedTime * 1.0) * (LIFT_SWING_HEIGHT / 2);
+                 
+            } else {
+                // 停止中: Y位置をBASE_RIDE_HEIGHTに戻す
+                targetY = BASE_RIDE_HEIGHT;
+            }
+
+            // スムーズなY位置の移動 (昇降)
+            rotatingMechanism.position.y += (targetY - rotatingMechanism.position.y) * ACCELERATION * delta * 30;
+
+
+            renderer.render(scene, camera);
+        }
+        
+        animate();
+        
+        // ウィンドウサイズ変更時の処理
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>

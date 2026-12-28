@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>手の動きで時間を操る3D空間</title>
+    <style>
+        /* ページ全体のスタイル設定 */
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: Arial, sans-serif;
+        }
+        
+        /* 3D描画用のキャンバス（画面全体に表示） */
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+        
+        /* Webカメラのビデオ表示（右下に小さく表示） */
+        #video {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 240px;
+            height: 180px;
+            border: 3px solid white;
+            border-radius: 8px;
+            z-index: 10;
+            transform: scaleX(-1); /* 鏡像表示 */
+        }
+        
+        /* 画面上部の説明テキスト */
+        #info {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 14px;
+            z-index: 10;
+            max-width: 300px;
+        }
+        
+        /* 現在の時刻を表示するエリア */
+        #time-display {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 20px;
+            border-radius: 8px;
+            font-size: 24px;
+            font-weight: bold;
+            z-index: 10;
+        }
+        
+        /* ローディング表示 */
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 30px;
+            border-radius: 12px;
+            font-size: 18px;
+            z-index: 100;
+            text-align: center;
+        }
+        
+        /* 手の検出状態インジケーター */
+        #hand-status {
+            position: absolute;
+            bottom: 220px;
+            right: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 10px 15px;
+            border-radius: 8px;
+            font-size: 14px;
+            z-index: 10;
+        }
+        
+        .detected {
+            background: rgba(0, 200, 0, 0.7) !important;
+        }
+    </style>
+</head>
+<body>
+    <!-- ローディング表示 -->
+    <div id="loading">
+        🤚 カメラとAIモデルを読み込み中...<br>
+        <small>カメラへのアクセスを許可してください</small>
+    </div>
+    
+    <!-- 操作説明の表示 -->
+    <div id="info">
+        🤚 <strong>手を左右に動かして時間を操作</strong><br>
+        ・左 → 朝（6:00）<br>
+        ・右 → 夜（22:00）<br>
+        ・手のひらを開いてカメラに向けてください
+    </div>
+    
+    <!-- 手の検出状態 -->
+    <div id="hand-status">
+        手を検出していません
+    </div>
+    
+    <!-- 現在時刻の表示 -->
+    <div id="time-display">
+        <div id="current-time">12:00</div>
+    </div>
+    
+    <!-- Webカメラのビデオ -->
+    <video id="video" autoplay playsinline></video>
+    
+    <!-- 3D描画用のキャンバス -->
+    <canvas id="canvas"></canvas>
+
+    <!-- Three.jsライブラリの読み込み -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    
+    <!-- MediaPipe Hands（手の認識ライブラリ）の読み込み -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    
+    <script>
+        // ========================================
+        // 1. 初期設定エリア
+        // ここで変数を変更すると動作をカスタマイズできます
+        // ========================================
+        
+        // 時間の範囲設定
+        const TIME_START = 6;   // 開始時刻（朝6時）
+        const TIME_END = 22;     // 終了時刻（夜10時）
+        
+        // 太陽・月のサイズと位置
+        const SUN_SIZE = 50;
+        const MOON_SIZE = 40;
+        const SUN_DISTANCE = 300;
+        
+        // 地面と建物の設定
+        const GROUND_SIZE = 1000;
+        const BUILDING_COUNT = 30;
+        
+        // 手の位置による時間制御の感度
+        const HAND_SMOOTHING = 0.1; // 0.1 = ゆっくり変化、1.0 = すぐに変化
+        
+        
+        // ========================================
+        // 2. Three.jsの基本セットアップ
+        // ========================================
+        
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(
+            75,
+            window.innerWidth / window.innerHeight,
+            0.1,
+            2000
+        );
+        camera.position.set(0, 100, 400);
+        camera.lookAt(0, 0, 0);
+        
+        const canvas = document.getElementById('canvas');
+        const renderer = new THREE.WebGLRenderer({ 
+            canvas: canvas,
+            antialias: true
+        });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        
+        
+        // ========================================
+        // 3. ライト（光源）の設定
+        // ========================================
+        
+        const sunLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        sunLight.position.set(0, 200, 0);
+        sunLight.castShadow = true;
+        scene.add(sunLight);
+        
+        const moonLight = new THREE.DirectionalLight(0x8888ff, 0);
+        moonLight.position.set(0, -200, 0);
+        scene.add(moonLight);
+        
+        const ambientLight = new THREE.AmbientLight(0x404040, 1);
+        scene.add(ambientLight);
+        
+        
+        // ========================================
+        // 4. 太陽と月の作成
+        // ========================================
+        
+        const sunGeometry = new THREE.SphereGeometry(SUN_SIZE, 32, 32);
+        const sunMaterial = new THREE.MeshBasicMaterial({ 
+            color: 0xffff00,
+            emissive: 0xffff00,
+            emissiveIntensity: 1
+        });
+        const sun = new THREE.Mesh(sunGeometry, sunMaterial);
+        scene.add(sun);
+        
+        const moonGeometry = new THREE.SphereGeometry(MOON_SIZE, 32, 32);
+        const moonMaterial = new THREE.MeshBasicMaterial({ 
+            color: 0xccccff,
+            emissive: 0xaaaaff,
+            emissiveIntensity: 0.5
+        });
+        const moon = new THREE.Mesh(moonGeometry, moonMaterial);
+        scene.add(moon);
+        
+        
+        // ========================================
+        // 5. 地面の作成
+        // ========================================
+        
+        const groundGeometry = new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE);
+        const groundMaterial = new THREE.MeshStandardMaterial({ 
+            color: 0x2d5016,
+            roughness: 0.8
+        });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true;
+        scene.add(ground);
+        
+        
+        // ========================================
+        // 6. 建物の作成
+        // ========================================
+        
+        const buildings = [];
+        
+        for (let i = 0; i < BUILDING_COUNT; i++) {
+            const width = 20 + Math.random() * 30;
+            const height = 50 + Math.random() * 100;
+            const depth = 20 + Math.random() * 30;
+            
+            const buildingGeometry = new THREE.BoxGeometry(width, height, depth);
+            const buildingMaterial = new THREE.MeshStandardMaterial({ 
+                color: new THREE.Color().setHSL(0, 0, 0.3 + Math.random() * 0.3),
+                roughness: 0.7
+            });
+            
+            const building = new THREE.Mesh(buildingGeometry, buildingMaterial);
+            
+            const angle = Math.random() * Math.PI * 2;
+            const distance = 150 + Math.random() * 300;
+            building.position.x = Math.cos(angle) * distance;
+            building.position.z = Math.sin(angle) * distance;
+            building.position.y = height / 2;
+            
+            building.castShadow = true;
+            building.receiveShadow = true;
+            
+            scene.add(building);
+            buildings.push(building);
+        }
+        
+        
+        // ========================================
+        // 7. 手の位置を追跡する変数
+        // ========================================
+        
+        let handX = 0.5; // 現在の手の位置（0〜1）
+        let targetHandX = 0.5; // 目標の手の位置（スムーズな動きのため）
+        let handDetected = false; // 手が検出されているか
+        
+        
+        // ========================================
+        // 8. MediaPipe Handsの初期化
+        // 手の認識AIモデルをセットアップ
+        // ========================================
+        
+        const videoElement = document.getElementById('video');
+        const loadingElement = document.getElementById('loading');
+        const handStatusElement = document.getElementById('hand-status');
+        
+        // MediaPipe Handsのインスタンスを作成
+        const hands = new Hands({
+            locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }
+        });
+        
+        // MediaPipe Handsの設定
+        hands.setOptions({
+            maxNumHands: 1,              // 検出する手の最大数（1つだけ）
+            modelComplexity: 1,          // モデルの複雑さ（0=軽量、1=標準）
+            minDetectionConfidence: 0.5, // 検出の信頼度しきい値
+            minTrackingConfidence: 0.5   // 追跡の信頼度しきい値
+        });
+        
+        // 手が検出されたときに呼ばれる関数
+        hands.onResults((results) => {
+            // 手が検出されたかチェック
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                handDetected = true;
+                handStatusElement.textContent = '✅ 手を検出中';
+                handStatusElement.classList.add('detected');
+                
+                // 手のひらの中心（ランドマーク9番）のX座標を取得
+                // ランドマーク9 = 中指の付け根（手のひらの中心に近い）
+                const landmarks = results.multiHandLandmarks[0];
+                const palmCenter = landmarks[9]; // 手のひらの中心点
+                
+                // X座標を0〜1の範囲に変換（左右反転も考慮）
+                // palmCenter.x は 0（左）〜 1（右）の値
+                targetHandX = 1 - palmCenter.x; // 反転して自然な動きに
+                
+            } else {
+                // 手が検出されない場合
+                handDetected = false;
+                handStatusElement.textContent = '❌ 手を検出していません';
+                handStatusElement.classList.remove('detected');
+            }
+        });
+        
+        
+        // ========================================
+        // 9. Webカメラの起動
+        // カメラからの映像をMediaPipeに送る
+        // ========================================
+        
+        const camera_mediapipe = new Camera(videoElement, {
+            onFrame: async () => {
+                // 毎フレーム、ビデオをMediaPipeに送信して手を検出
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        
+        // カメラを起動
+        camera_mediapipe.start().then(() => {
+            // カメラが起動したらローディングを非表示
+            loadingElement.style.display = 'none';
+            console.log('カメラとAIモデルの準備完了！');
+        }).catch((error) => {
+            // エラーが発生した場合
+            loadingElement.innerHTML = '⚠️ カメラの起動に失敗しました<br><small>' + error.message + '</small>';
+            console.error('カメラエラー:', error);
+        });
+        
+        
+        // ========================================
+        // 10. 時間に応じた色の計算関数
+        // ========================================
+        
+        function getTimeOfDayColors(timeValue) {
+            let skyColor, fogColor, sunIntensity, moonIntensity, ambientIntensity;
+            
+            if (timeValue < 0.25) {
+                const t = timeValue / 0.25;
+                skyColor = new THREE.Color().lerpColors(
+                    new THREE.Color(0x1a1a2e),
+                    new THREE.Color(0x87ceeb),
+                    t
+                );
+                fogColor = skyColor.clone();
+                sunIntensity = 0.5 + t * 1;
+                moonIntensity = 0.5 * (1 - t);
+                ambientIntensity = 0.3 + t * 0.7;
+                
+            } else if (timeValue < 0.5) {
+                skyColor = new THREE.Color(0x87ceeb);
+                fogColor = new THREE.Color(0xccddff);
+                sunIntensity = 1.5;
+                moonIntensity = 0;
+                ambientIntensity = 1.0 - t * 0.7;
+            } else {             
+                const t = (timeValue - 0.75) / 0.25;         
+                skyColor = new THREE.Color().lerpColors(
+                    new THREE.Color(0xff8c00),                    
+                    new THREE.Color(0x1a1a2e),                    
+
+
+                    
+                    t                
+                );                
+                fogColor = skyColor.clone();                
+                sunIntensity = 0.5 * (1 - t);                
+                moonIntensity = 0.5 * t;                
+                ambientIntensity = 0.3;
+            }            
+            return { skyColor, fogColor, sunIntensity, moonIntensity, ambientIntensity };
+        }
+        　　　　　
+        // ========================================        
+        // 11. メインアニメーションループ        
+        // ========================================
+
+        function animate() {            
+            requestAnimationFrame(animate);
+                                
+            // 手の位置をスムーズに更新            
+            handX += (targetHandX - handX) * HAND_SMOOTHING;
+                                
+            // 手の位置（0〜1）から時刻（6時〜22時）を計算            
+            // マップ関数: (value, inMin, inMax, outMin, outMax)            
+            const currentTime = handX * (TIME_END - TIME_START) + TIME_START;            
+            const timeValue = (currentTime - TIME_START) / (TIME_END - TIME_START);
+                        
+            // 時刻表示を更新            
+            const hours = Math.floor(currentTime).toString().padStart(2, '0');            
+            const minutes = Math.floor((currentTime - hours) * 60).toString().padStart(2, '0');            
+            document.getElementById('current-time').textContent = `${hours}:${minutes}`;
+                        
+            // 時間に応じた色と光の情報を取得           
+            const { skyColor, fogColor, sunIntensity, moonIntensity, ambientIntensity } = getTimeOfDayColors(timeValue);
+                               
+            // 3D空間の環境を更新            
+            scene.background = skyColor;            
+            scene.fog = new THREE.Fog(fogColor, 200, 1000);            
+            ambientLight.intensity = ambientIntensity;
+                        
+            // 太陽と月の位置を円運動させる            
+            const angle = (timeValue * Math.PI) + Math.PI / 2;            
+            const sunX = Math.cos(angle) * SUN_DISTANCE;            
+            const sunY = Math.sin(angle) * SUN_DISTANCE;            
+            sun.position.set(sunX, sunY, 0);
+            sunLight.position.copy(sun.position);            
+            sunLight.intensity = sunIntensity;
+                        
+            const moonX = Math.cos(angle + Math.PI) * SUN_DISTANCE;            
+            const moonY = Math.sin(angle + Math.PI) * SUN_DISTANCE;            
+            moon.position.set(moonX, moonY, 0);            
+            moonLight.position.copy(moon.position)            
+            moonLight.intensity = moonIntensity;
+                                
+            // 太陽の位置に応じて建物の色（窓の光）を調整           
+            buildings.forEach(building => {                
+                if (building.material) {                   
+                    const baseColor = new THREE.Color().setHSL(0, 0, 0.3 + Math.random() * 0.3);                    
+                    const windowColor = new THREE.Color(0xffffa0);
+                                                           
+                    // timeValueが0.75（夕方）を超えると窓に光が灯り始める                    
+                    const lightUp = Math.max(0, timeValue - 0.75) * 4;                    
+                    building.material.color.lerpColors(baseColor, windowColor, lightUp);              
+                }});
+                           　
+                // レンダリング            
+                renderer.render(scene, camera);        
+            }
+                            
+            // 初回アニメーション開始        
+            animate();
+                    
+            // ウィンドウサイズ変更時の処理        
+            window.addEventListener('resize', () => {            
+                camera.aspect = window.innerWidth / window.innerHeight;            
+                camera.updateProjectionMatrix();            
+                renderer.setSize(window.innerWidth, window.innerHeight);        
+            });  
+ </script>
+</body>
+</html>       

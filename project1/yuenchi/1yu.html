@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3Dメリーゴーランド - 右手検出操作 (完全停止)</title>
+    <style>
+        /* ========================================
+           CSS: スタイル設定 (変更なし)
+           ======================================== */
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #f0f0f0; 
+        }
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+        
+        #video {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 160px; 
+            height: 120px;
+            border: 3px solid #666;
+            border-radius: 8px;
+            z-index: 10;
+            transform: scaleX(-1);
+        }
+        
+        #hand-status {
+            position: absolute;
+            bottom: 160px;
+            right: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 8px 12px;
+            border-radius: 8px;
+            font-size: 14px;
+            z-index: 10;
+        }
+        
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 30px;
+            border-radius: 12px;
+            font-size: 18px;
+            z-index: 100;
+            text-align: center;
+        }
+        
+        .detected {
+            background: rgba(0, 150, 0, 0.7) !important;
+        }
+        
+        #info-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #333;
+            background: rgba(255, 255, 255, 0.8);
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            z-index: 10;
+            max-width: 280px;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">
+        🤚 カメラとAIモデルを読み込み中...<br>
+        <small>カメラへのアクセスを許可してください</small>
+    </div>
+    
+    <div id="info-overlay">
+        🎠 <strong>メリーゴーランドを左手検出で操作</strong><br>
+        手をカメラに映すと動作を開始します。<br>
+        <small>手を隠すと<strong>停止</strong>します。</small>
+    </div>
+    
+    <div id="hand-status">
+        ❌ 手を検出していません
+    </div>
+
+    <video id="video" autoplay playsinline></video>
+    
+    <canvas id="canvas"></canvas>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    
+    <script>
+        // ========================================
+        // 1. 設定値の調整 (変更なし)
+        // ========================================
+        
+        const CAROUSEL_RADIUS = 30;      
+        const CAROUSEL_HEIGHT = 20;      
+        const STAND_THICKNESS = 1.0;     
+
+        const NUM_HORSES = 12;           
+        const HORSE_SIZE = 3;            
+        const HORSE_SWING = 1.5;         
+
+        // MediaPipe 関連の変数
+        let handX = 0.5; 
+        let targetHandX = 0.5;
+        let handDetected = false;
+        
+        const ROTATION_FACTOR = 0.005;   
+        let currentRotationSpeed = 0;    
+        const TARGET_SPEED = 0.02;       
+        const ACCELERATION = 0.15;       
+
+        // ========================================
+        // 2. Three.jsの基本セットアップ (変更なし)
+        // ========================================
+        
+        const scene = new THREE.Scene();
+        const canvas = document.getElementById('canvas');
+        
+        const camera = new THREE.PerspectiveCamera(
+            60, 
+            window.innerWidth / window.innerHeight,
+            0.1,
+            2000 
+        );
+        camera.position.set(CAROUSEL_RADIUS * 2.5, CAROUSEL_HEIGHT * 2, CAROUSEL_RADIUS * 2.5); 
+        camera.lookAt(0, CAROUSEL_HEIGHT * 0.5, 0); 
+        
+        const renderer = new THREE.WebGLRenderer({ 
+            canvas: canvas,
+            antialias: true
+        });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setClearColor(0x87ceeb); 
+        renderer.shadowMap.enabled = true; 
+        
+        // ========================================
+        // 3. 環境と照明 (変更なし)
+        // ========================================
+        
+        const light = new THREE.DirectionalLight(0xffffff, 2); 
+        light.position.set(100, 200, 100);
+        light.castShadow = true; 
+        light.shadow.mapSize.width = 2048; 
+        light.shadow.mapSize.height = 2048;
+        light.shadow.camera.left = -200;
+        light.shadow.camera.right = 200;
+        light.shadow.camera.top = 200;
+        light.shadow.camera.bottom = -200;
+        light.shadow.camera.near = 0.5;
+        light.shadow.camera.far = 500;
+        scene.add(light);
+        
+        const ambientLight = new THREE.AmbientLight(0x404040, 0.8); 
+        scene.add(ambientLight);
+        
+        const groundGeometry = new THREE.PlaneGeometry(1000, 1000); 
+        const groundMaterial = new THREE.MeshStandardMaterial({ 
+            color: 0x2d5016,
+            roughness: 0.8,
+            metalness: 0.1
+        });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true; 
+        scene.add(ground);
+
+        // ========================================
+        // 4. メリーゴーランドの作成 (変更なし)
+        // ========================================
+        
+        const carousel = new THREE.Group(); 
+        carousel.position.set(0, 0, 0); 
+        scene.add(carousel);
+
+        const metalMaterial = new THREE.MeshPhongMaterial({ color: 0xcccccc, specular: 0x999999, shininess: 80 }); 
+        const roofMaterial = new THREE.MeshPhongMaterial({ color: 0xcc0000, specular: 0xffffff, shininess: 50 }); 
+        const baseMaterial = new THREE.MeshPhongMaterial({ color: 0x8b4513, specular: 0x999999, shininess: 30 }); 
+        
+        // 土台
+        const baseGeometry = new THREE.CylinderGeometry(CAROUSEL_RADIUS + 5, CAROUSEL_RADIUS + 5, 2, 64);
+        const baseMesh = new THREE.Mesh(baseGeometry, baseMaterial);
+        baseMesh.position.y = 1;
+        baseMesh.receiveShadow = true;
+        scene.add(baseMesh);
+
+        // 中心柱
+        const centerPoleGeometry = new THREE.CylinderGeometry(STAND_THICKNESS * 2, STAND_THICKNESS * 2, CAROUSEL_HEIGHT, 32);
+        const centerPole = new THREE.Mesh(centerPoleGeometry, metalMaterial);
+        centerPole.position.y = CAROUSEL_HEIGHT / 2 + 2; 
+        scene.add(centerPole);
+        
+        // 屋根
+        const roofGeometry = new THREE.ConeGeometry(CAROUSEL_RADIUS + 2, CAROUSEL_HEIGHT / 3, 64); 
+        const roof = new THREE.Mesh(roofGeometry, roofMaterial);
+        roof.rotation.x = Math.PI; 
+        roof.position.y = CAROUSEL_HEIGHT + CAROUSEL_HEIGHT / 3; 
+        carousel.add(roof);
+
+        // 回転する円盤
+        const spinningPlatformGeometry = new THREE.CylinderGeometry(CAROUSEL_RADIUS, CAROUSEL_RADIUS, 1, 64);
+        const spinningPlatform = new THREE.Mesh(spinningPlatformGeometry, metalMaterial);
+        spinningPlatform.position.y = CAROUSEL_HEIGHT * 0.9;
+        carousel.add(spinningPlatform);
+        
+        // 馬/動物
+        const horseColors = [
+            0xffe4b5, 0x8b4513, 0xd2b48c, 0xf08080 
+        ]; 
+        
+        function createHorse(color) {
+            const horseGroup = new THREE.Group();
+            
+            const horseColor = new THREE.Color(color);
+            const horseMaterial = new THREE.MeshPhongMaterial({ color: horseColor, specular: 0xffffff, shininess: 50 });
+            
+            const bodyGeometry = new THREE.BoxGeometry(HORSE_SIZE * 1.5, HORSE_SIZE, HORSE_SIZE * 0.8);
+            const body = new THREE.Mesh(bodyGeometry, horseMaterial);
+            body.castShadow = true;
+            horseGroup.add(body);
+
+            const headGeometry = new THREE.BoxGeometry(HORSE_SIZE * 0.5, HORSE_SIZE * 0.5, HORSE_SIZE * 0.5);
+            const head = new THREE.Mesh(headGeometry, horseMaterial);
+            head.position.x = HORSE_SIZE;
+            head.position.y = HORSE_SIZE * 0.25;
+            head.castShadow = true;
+            horseGroup.add(head);
+            
+            const poleGeometry = new THREE.CylinderGeometry(STAND_THICKNESS * 0.2, STAND_THICKNESS * 0.2, CAROUSEL_HEIGHT, 8);
+            const poleMaterial = new THREE.MeshPhongMaterial({ color: 0x666666 });
+            const pole = new THREE.Mesh(poleGeometry, poleMaterial);
+            pole.position.y = CAROUSEL_HEIGHT / 2 - HORSE_SIZE * 0.5;
+            horseGroup.add(pole);
+
+            horseGroup.rotation.z = Math.PI * 0.05; 
+            
+            return horseGroup;
+        }
+
+        for (let i = 0; i < NUM_HORSES; i++) {
+            const angle = (i / NUM_HORSES) * Math.PI * 2;
+            const x = Math.cos(angle) * (CAROUSEL_RADIUS * 0.7); 
+            const z = Math.sin(angle) * (CAROUSEL_RADIUS * 0.7);
+            
+            const horseContainer = new THREE.Group(); 
+            horseContainer.position.set(x, 0, z); 
+            
+            const colorIndex = i % horseColors.length;
+            const horseMesh = createHorse(horseColors[colorIndex]);
+            
+            horseMesh.userData.originalY = CAROUSEL_HEIGHT * 0.4;
+            horseMesh.userData.animationOffset = angle;
+            horseMesh.userData.isHorse = true; 
+            
+            horseContainer.add(horseMesh);
+            carousel.add(horseContainer);
+        }
+
+        // ========================================
+        // 5. MediaPipe Handsの統合と制御 (変更なし)
+        // ========================================
+        
+        const videoElement = document.getElementById('video');
+        const loadingElement = document.getElementById('loading');
+        const handStatusElement = document.getElementById('hand-status');
+        
+        const hands = new Hands({
+            locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }
+        });
+        
+        hands.setOptions({
+            maxNumHands: 1, 
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                
+                const handedness = results.multiHandedness[0].label;
+                
+                if (handedness === 'Right') {
+                    handDetected = true;
+                    handStatusElement.textContent = '✅ 左手を検出中 (メリーゴーランド動作中)';
+                    handStatusElement.classList.add('detected');
+                } else {
+                    handDetected = false;
+                    handStatusElement.textContent = `(左手を映してください)`;
+                    handStatusElement.classList.remove('detected');
+                }
+
+                const landmarks = results.multiHandLandmarks[0];
+                const palmCenter = landmarks[9]; 
+                targetHandX = 1 - palmCenter.x;
+                
+            } else {
+                handDetected = false;
+                handStatusElement.textContent = '❌ 手を検出していません';
+                handStatusElement.classList.remove('detected');
+            }
+        });
+        
+        // Webカメラの起動
+        const camera_mediapipe = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        
+        camera_mediapipe.start().then(() => {
+            loadingElement.style.display = 'none';
+            console.log('カメラとAIモデルの準備完了！');
+        }).catch((error) => {
+            loadingElement.innerHTML = '⚠️ カメラの起動に失敗しました<br><small>' + error.message + '</small>';
+            console.error('カメラエラー:', error);
+        });
+
+        // ========================================
+        // 6. アニメーションループ (馬の上下運動を制御)
+        // ========================================
+        
+        const clock = new THREE.Clock(); 
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const delta = clock.getDelta(); 
+            const elapsedTime = clock.getElapsedTime(); 
+            
+            let desiredSpeed = 0;
+            
+            if (handDetected) {
+                // ✅ 左手検出時: 目標速度に向かって加速
+                desiredSpeed = TARGET_SPEED;
+                currentRotationSpeed += (desiredSpeed - currentRotationSpeed) * ACCELERATION;
+            } else {
+                // ❌ 左手未検出時: 速度を直ちに0に設定
+                currentRotationSpeed = 0;
+            }
+
+            // 最終的な回転を適用 (Y軸周りに負の方向 = 時計回り)
+            carousel.rotation.y -= currentRotationSpeed; 
+            
+            // 🐴 馬の上下アニメーションの制御
+            // メリーゴーランドが動いている (currentRotationSpeed > 0) の場合のみ上下運動を行う
+            if (currentRotationSpeed > 0) { 
+                 carousel.traverse((object) => {
+                    if (object.userData.isHorse) {
+                        const originalY = object.userData.originalY;
+                        const offset = object.userData.animationOffset;
+                        
+                        // 回転と時間に基づいた上下の動き
+                        object.position.y = originalY + Math.sin(elapsedTime * 5 + offset) * HORSE_SWING;
+                    }
+                });
+            } else {
+                // メリーゴーランドが停止している場合、馬を元の位置 (originalY) に固定する
+                carousel.traverse((object) => {
+                    if (object.userData.isHorse) {
+                        object.position.y = object.userData.originalY;
+                    }
+                });
+            }
+
+            renderer.render(scene, camera);
+        }
+        
+        animate();
+        
+        // ウィンドウサイズ変更時の処理
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>

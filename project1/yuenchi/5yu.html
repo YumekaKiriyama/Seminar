@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D観覧車 - 手の円運動操作（時計回り限定/ゆっくり）</title>
+    <style>
+        /* ========================================
+           CSS: スタイル設定
+           ======================================== */
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #f0f0f0; 
+        }
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+        
+        /* 観覧車用にカメラ映像とステータス表示を追加 */
+        #video {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 160px; 
+            height: 120px;
+            border: 3px solid #666;
+            border-radius: 8px;
+            z-index: 10;
+            /* 映像を反転させて、画面と鏡像を一致させる */
+            transform: scaleX(-1);
+        }
+        
+        #hand-status {
+            position: absolute;
+            bottom: 160px;
+            right: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 8px 12px;
+            border-radius: 8px;
+            font-size: 14px;
+            z-index: 10;
+        }
+        
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 30px;
+            border-radius: 12px;
+            font-size: 18px;
+            z-index: 100;
+            text-align: center;
+        }
+        
+        .detected {
+            background: rgba(0, 150, 0, 0.7) !important;
+        }
+        
+        #info-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #333;
+            background: rgba(255, 255, 255, 0.8);
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            z-index: 10;
+            max-width: 300px;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">
+        🤚 カメラとAIモデルを読み込み中...<br>
+        <small>カメラへのアクセスを許可してください</small>
+    </div>
+    
+    <div id="info-overlay">
+        🎡 <strong>観覧車を手の動きで操作（時計回り限定）</strong><br>
+        手をカメラに映し、**上向きに動かして**ください。<br>
+        <small>手を上に動かすと時計回りにゆっくり加速します。反時計回りには動きません。</small>
+    </div>
+    
+    <div id="hand-status">
+        ❌ 手を検出していません
+    </div>
+
+    <video id="video" autoplay playsinline></video>
+    
+    <canvas id="canvas"></canvas>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    
+    <script>
+        // ========================================
+        // 1. 設定値の調整 (「時計回り限定」と「ゆっくり」のための再調整)
+        // ========================================
+        
+        const WHEEL_RADIUS = 60;     
+        const WHEEL_HEIGHT = 65;     
+        const STAND_THICKNESS = 1.0; 
+
+        const NUM_CABINS = 36;       
+        const CABIN_SIZE = 4;        
+        const CABIN_OFFSET = 2;      
+
+        const BASE_STAND_WIDTH = 50; 
+        const BASE_STAND_DEPTH = 10; 
+        const STAND_HEIGHT_TOTAL = WHEEL_HEIGHT; 
+        
+        // MediaPipe 関連の変数
+        let handDetected = false;
+        let lastHandY = 0.5; // 前回の Y 座標 (0: 上, 1: 下)
+        let currentRotationSpeed = 0; // 現在の回転速度
+        
+        // --- 「時計回り限定」と「さらにゆっくり」のための調整済み定数 ---
+        const MAX_ROTATION_SPEED = 0.008; // 最大速度をさらに低下
+        const ACCELERATION_FACTOR = 1.0; // Y座標変化に対する感度を低く
+        const FRICTION_FACTOR = 0.90; // 検出時の摩擦を強化
+        const IDLE_DECEL_FACTOR = 0.99; // 非検出時の減速
+        const ROTATION_MULTIPLIER = 1; // 最終的な回転速度の適用倍率をさらに低下
+        // ------------------------------------------
+
+        // ========================================
+        // 2. Three.jsの基本セットアップ (変更なし)
+        // ========================================
+        
+        const scene = new THREE.Scene();
+        const canvas = document.getElementById('canvas');
+        
+        // カメラ設定 
+        const camera = new THREE.PerspectiveCamera(
+            60, 
+            window.innerWidth / window.innerHeight,
+            0.1,
+            2000 
+        );
+        camera.position.set(0, WHEEL_HEIGHT * 0.8, WHEEL_RADIUS * 2.5); 
+        camera.lookAt(0, WHEEL_HEIGHT, 0); 
+        
+        // レンダラー設定
+        const renderer = new THREE.WebGLRenderer({ 
+            canvas: canvas,
+            antialias: true
+        });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setClearColor(0x87ceeb); 
+        renderer.shadowMap.enabled = true; 
+        
+        // ========================================
+        // 3. 環境と照明 (変更なし)
+        // ========================================
+        
+        // 🔆 ライト（太陽）
+        const light = new THREE.DirectionalLight(0xffffff, 2); 
+        light.position.set(100, 200, 100);
+        light.castShadow = true; 
+        light.shadow.mapSize.width = 2048; 
+        light.shadow.mapSize.height = 2048;
+        light.shadow.camera.left = -200;
+        light.shadow.camera.right = 200;
+        light.shadow.camera.top = 200;
+        light.shadow.camera.bottom = -200;
+        light.shadow.camera.near = 0.5;
+        light.shadow.camera.far = 500;
+        scene.add(light);
+        
+        // 💡 環境光
+        const ambientLight = new THREE.AmbientLight(0x404040, 0.8); 
+        scene.add(ambientLight);
+        
+        // 🟩 地面
+        const groundGeometry = new THREE.PlaneGeometry(1000, 1000); 
+        const groundMaterial = new THREE.MeshStandardMaterial({ 
+            color: 0x2d5016,
+            roughness: 0.8,
+            metalness: 0.1
+        });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true; 
+        scene.add(ground);
+
+        // ========================================
+        // 4. 観覧車の作成 (変更なし)
+        // ========================================
+        
+        const ferrisWheel = new THREE.Group();
+        ferrisWheel.position.set(0, WHEEL_HEIGHT, 0); 
+        scene.add(ferrisWheel);
+
+        const metalMaterial = new THREE.MeshPhongMaterial({ color: 0xcccccc, specular: 0x999999, shininess: 80 }); 
+        
+        // 🗼 支柱 (A字型トラス構造)
+        const mainPillarThickness = STAND_THICKNESS * 2;
+        const crossBeamThickness = STAND_THICKNESS * 0.8;
+
+        for (let side = 0; side < 2; side++) {
+            const zOffset = side === 0 ? -BASE_STAND_DEPTH / 2 : BASE_STAND_DEPTH / 2;
+            const poleHeight = WHEEL_HEIGHT + 5; 
+            const baseSpread = BASE_STAND_WIDTH * 0.7; 
+
+            const p_geom = new THREE.CylinderGeometry(mainPillarThickness * 0.8, mainPillarThickness * 0.8, poleHeight, 8);
+            
+            // 支柱1
+            const pillar1 = new THREE.Mesh(p_geom, metalMaterial);
+            const startVec1 = new THREE.Vector3(-baseSpread / 2, 0, zOffset);
+            const endVec1 = new THREE.Vector3(0, WHEEL_HEIGHT + 2, zOffset); 
+            const dir1 = endVec1.clone().sub(startVec1);
+            pillar1.scale.y = dir1.length() / poleHeight; 
+            pillar1.position.copy(startVec1.clone().add(dir1.clone().multiplyScalar(0.5)));
+            pillar1.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir1.normalize());
+            scene.add(pillar1);
+            
+            // 支柱2
+            const pillar2 = new THREE.Mesh(p_geom, metalMaterial);
+            const startVec2 = new THREE.Vector3(baseSpread / 2, 0, zOffset);
+            const endVec2 = new THREE.Vector3(0, WHEEL_HEIGHT + 2, zOffset);
+            const dir2 = endVec2.clone().sub(startVec2);
+            pillar2.scale.y = dir2.length() / poleHeight;
+            pillar2.position.copy(startVec2.clone().add(dir2.clone().multiplyScalar(0.5)));
+            pillar2.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir2.normalize());
+            scene.add(pillar2);
+
+            // 中央の水平な梁
+            const crossBeamGeometry = new THREE.CylinderGeometry(crossBeamThickness, crossBeamThickness, BASE_STAND_WIDTH, 8);
+            const crossBeam = new THREE.Mesh(crossBeamGeometry, metalMaterial);
+            crossBeam.rotation.z = Math.PI / 2;
+            crossBeam.position.set(0, STAND_HEIGHT_TOTAL * 0.5, zOffset); 
+            scene.add(crossBeam);
+
+            // 垂直方向の繋ぎ
+            const verticalBeamGeometry = new THREE.CylinderGeometry(crossBeamThickness, crossBeamThickness, STAND_HEIGHT_TOTAL * 0.5, 8);
+            
+            const vertBeam1 = new THREE.Mesh(verticalBeamGeometry, metalMaterial);
+            vertBeam1.position.set(-BASE_STAND_WIDTH / 4, STAND_HEIGHT_TOTAL * 0.25, zOffset);
+            scene.add(vertBeam1);
+
+            const vertBeam2 = new THREE.Mesh(verticalBeamGeometry, metalMaterial);
+            vertBeam2.position.set(BASE_STAND_WIDTH / 4, STAND_HEIGHT_TOTAL * 0.25, zOffset);
+            scene.add(vertBeam2);
+
+            // 上部の短い水平梁
+            const topBeam = new THREE.Mesh(crossBeamGeometry.clone(), metalMaterial);
+            topBeam.rotation.z = Math.PI / 2;
+            topBeam.scale.x = 0.5; 
+            topBeam.position.set(0, STAND_HEIGHT_TOTAL * 0.9, zOffset);
+            scene.add(topBeam);
+        }
+
+        // ⚙️ 軸 (観覧車の中心のハブ)
+        const hubGeometry = new THREE.CylinderGeometry(5, 5, 8, 32); 
+        const hubMaterial = new THREE.MeshPhongMaterial({ color: 0x555555, specular: 0x999999, shininess: 80 });
+        const hub = new THREE.Mesh(hubGeometry, hubMaterial);
+        hub.rotation.x = Math.PI / 2;
+        ferrisWheel.add(hub);
+
+        // 🎡 リム（外周の輪）
+        const rimGeometry = new THREE.TorusGeometry(WHEEL_RADIUS, STAND_THICKNESS * 1.5, 16, 100); 
+        const rim = new THREE.Mesh(rimGeometry, metalMaterial);
+        ferrisWheel.add(rim);
+
+        // 🪢 スポークとゴンドラ
+        const spokeMaterial = metalMaterial;
+        const cabinColors = [
+            0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff, 0x00ffff,
+            0xff8c00, 0x800080, 0x008000, 0xffa500, 0x00ced1, 0x8b0000
+        ];
+        
+        for (let i = 0; i < NUM_CABINS; i++) {
+            const angle = (i / NUM_CABINS) * Math.PI * 2;
+            const x = Math.cos(angle) * WHEEL_RADIUS;
+            const y = Math.sin(angle) * WHEEL_RADIUS;
+            
+            // スポーク (線)
+            const spokeGeometry = new THREE.CylinderGeometry(STAND_THICKNESS * 0.3, STAND_THICKNESS * 0.3, WHEEL_RADIUS, 8);
+            const spoke = new THREE.Mesh(spokeGeometry, spokeMaterial);
+            spoke.position.set(x / 2, y / 2, 0);
+            spoke.rotation.z = angle - Math.PI / 2;
+            ferrisWheel.add(spoke);
+
+            // 🪑 ゴンドラ
+            const cabinContainer = new THREE.Group(); 
+            const cabinX = Math.cos(angle) * (WHEEL_RADIUS + CABIN_OFFSET);
+            const cabinY = Math.sin(angle) * (WHEEL_RADIUS + CABIN_OFFSET);
+            cabinContainer.position.set(cabinX, cabinY, 0);
+            ferrisWheel.add(cabinContainer);
+
+            // ゴンドラの実際の形状 (箱)
+            const cabinShapeGeometry = new THREE.BoxGeometry(CABIN_SIZE, CABIN_SIZE, CABIN_SIZE * 0.8);
+            
+            const colorIndex = i % cabinColors.length;
+            const cabinColor = new THREE.Color(cabinColors[colorIndex]);
+            const coloredCabinMaterial = new THREE.MeshPhongMaterial({ color: cabinColor, specular: 0xffffff, shininess: 50 });
+
+            const cabin = new THREE.Mesh(cabinShapeGeometry, coloredCabinMaterial);
+            cabin.userData.isCabin = true; 
+            cabin.castShadow = true; 
+            cabinContainer.add(cabin);
+        }
+
+        // ========================================
+        // 5. MediaPipe Handsの統合と制御 (時計回り限定のロジック追加)
+        // ========================================
+        
+        const videoElement = document.getElementById('video');
+        const loadingElement = document.getElementById('loading');
+        const handStatusElement = document.getElementById('hand-status');
+        
+        const hands = new Hands({
+            locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }
+        });
+        
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                handDetected = true;
+                handStatusElement.textContent = '✅ 手を検出中 (上への動きで時計回りに加速)';
+                handStatusElement.classList.add('detected');
+                
+                const landmarks = results.multiHandLandmarks[0];
+                const palmCenter = landmarks[9]; // 手のひらの中心に近いランドマーク
+                
+                // Y座標を取得 (0: 上, 1: 下)
+                const currentHandY = palmCenter.y;
+                
+                // 前回の Y 座標と現在の Y 座標の差分を計算
+                const deltaY = currentHandY - lastHandY; 
+
+                // Y座標の差分を回転速度に加算
+                // 上移動（deltaYが負）で時計回り（速度が増加）にしたいので、-deltaYをかける
+                currentRotationSpeed += -deltaY * ACCELERATION_FACTOR; 
+                
+                // --- ★時計回り限定ロジック★ ---
+                // currentRotationSpeedは、時計回りの速度（正の値）のみを保持する
+                if (currentRotationSpeed < 0) {
+                    currentRotationSpeed = 0;
+                }
+                // -----------------------------
+                
+                // 速度に上限を設定
+                currentRotationSpeed = Math.min(currentRotationSpeed, MAX_ROTATION_SPEED);
+
+                // 次のフレームのために Y 座標を保存
+                lastHandY = currentHandY;
+                
+            } else {
+                handDetected = false;
+                handStatusElement.textContent = '❌ 手を検出していません';
+                handStatusElement.classList.remove('detected');
+                
+                // 手が検出されない場合、前回の Y 座標をリセット
+                lastHandY = 0.5; 
+            }
+        });
+        
+        // Webカメラの起動
+        const camera_mediapipe = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        
+        camera_mediapipe.start().then(() => {
+            loadingElement.style.display = 'none';
+            console.log('カメラとAIモデルの準備完了！');
+        }).catch((error) => {
+            loadingElement.innerHTML = '⚠️ カメラの起動に失敗しました<br><small>' + error.message + '</small>';
+            console.error('カメラエラー:', error);
+        });
+
+        // ========================================
+        // 6. アニメーションループ (論理は変更なし)
+        // ========================================
+        
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            // 時計回りは rotation.z のマイナス方向
+            ferrisWheel.rotation.z -= currentRotationSpeed * ROTATION_MULTIPLIER; 
+            
+            if (handDetected) {
+                // 検出されている場合でも、徐々に速度を落とす（慣性）
+                currentRotationSpeed *= FRICTION_FACTOR; 
+            } else {
+                // 手が検出されない場合、速度を減衰させ、回転を停止させる
+                currentRotationSpeed *= FRICTION_FACTOR; 
+            }
+            
+            // ゴンドラの水平維持
+            ferrisWheel.traverse((object) => {
+                if (object.userData.isCabin) {
+                    // 観覧車全体の回転と逆の回転を与える
+                    object.rotation.z = -ferrisWheel.rotation.z;
+                }
+            });
+
+            renderer.render(scene, camera);
+        }
+        
+        animate();
+        
+        // ウィンドウサイズ変更時の処理
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>

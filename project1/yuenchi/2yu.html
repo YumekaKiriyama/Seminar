@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3Dカーニバル - 左手検出操作</title>
+    <style>
+        /* ========================================
+           CSS: スタイル設定 (変更なし)
+           ======================================== */
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #f0f0f0; 
+        }
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+        
+        #video {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 160px;
+            height: 120px;
+            border: 3px solid #666;
+            border-radius: 8px;
+            z-index: 10;
+            transform: scaleX(-1);
+        }
+        
+        #hand-status {
+            position: absolute;
+            bottom: 160px;
+            right: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 8px 12px;
+            border-radius: 8px;
+            font-size: 14px;
+            z-index: 10;
+        }
+        
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 30px;
+            border-radius: 12px;
+            font-size: 18px;
+            z-index: 100;
+            text-align: center;
+        }
+        
+        .detected {
+            background: rgba(0, 150, 0, 0.7) !important;
+        }
+        
+        #info-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #333; 
+            background: rgba(255, 255, 255, 0.8);
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            z-index: 10;
+            max-width: 350px;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">
+        🤚 カメラとAIモデルを読み込み中...<br>
+        <small>カメラへのアクセスを許可してください</small>
+    </div>
+    
+    <div id="info-overlay">
+        🎡 <strong>カーニバルを右手検出で操作</strong><br>
+        手をカメラに映すと動作を開始します。<br>
+        <small>右手を隠すと停止します。</small>
+    </div>
+    
+    <div id="hand-status">
+        ❌ 手を検出していません
+    </div>
+
+    <video id="video" autoplay playsinline></video>
+    
+    <canvas id="canvas"></canvas>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    
+    <script>
+        // ========================================
+        // 1. 設定値の調整 (変更なし)
+        // ========================================
+        
+        const PLATFORM_RADIUS = 35;     
+        const PLATFORM_HEIGHT = 2;      
+        const PIVOT_HEIGHT = 2;         
+        const TILT_ANGLE = Math.PI / 15; 
+        const CENTER_POLE_HEIGHT = PLATFORM_HEIGHT * 5; 
+
+        const GONDOLA_COUNT = 16;       
+        const GONDOLA_DISTANCE = PLATFORM_RADIUS * 0.7; 
+        const CABIN_SIZE_X = 5;         
+        const CABIN_SIZE_Y = 3;         
+        const CABIN_SIZE_Z = 4;         
+        
+        const GONDOLA_ROTATION_SPEED = 0.08; 
+
+        // MediaPipe 関連の変数
+        let handDetected = false;
+        
+        let rotationSpeed = 0;          
+        const TARGET_ROTATION_SPEED = 0.03; 
+        const ACCELERATION = 0.08;      
+
+        // ========================================
+        // 2. Three.jsの基本セットアップ (変更なし)
+        // ========================================
+        
+        const scene = new THREE.Scene();
+        const canvas = document.getElementById('canvas');
+        
+        const camera = new THREE.PerspectiveCamera(
+            60, 
+            window.innerWidth / window.innerHeight,
+            0.1,
+            2000 
+        );
+        camera.position.set(PLATFORM_RADIUS * 2.5, PLATFORM_RADIUS * 1.5, PLATFORM_RADIUS * 2.5); 
+        camera.lookAt(0, PIVOT_HEIGHT + PLATFORM_HEIGHT / 2, 0); 
+        
+        const renderer = new THREE.WebGLRenderer({ 
+            canvas: canvas,
+            antialias: true
+        });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setClearColor(0x87ceeb); 
+        renderer.shadowMap.enabled = true; 
+        
+        // ========================================
+        // 3. 環境と照明 (変更なし)
+        // ========================================
+        
+        const light = new THREE.DirectionalLight(0xffffff, 2.5); 
+        light.position.set(100, 200, 100);
+        light.castShadow = true; 
+        light.shadow.mapSize.width = 2048; 
+        light.shadow.mapSize.height = 2048;
+        light.shadow.camera.left = -100;
+        light.shadow.camera.right = 100;
+        light.shadow.camera.top = 100;
+        light.shadow.camera.bottom = -100;
+        light.shadow.camera.near = 0.5;
+        light.shadow.camera.far = 500;
+        scene.add(light);
+        
+        const ambientLight = new THREE.AmbientLight(0x404040, 1.2); 
+        scene.add(ambientLight);
+        
+        // 🟩 地面 (アスファルト色: 濃いグレー)
+        const groundGeometry = new THREE.PlaneGeometry(1000, 1000); 
+        const groundMaterial = new THREE.MeshStandardMaterial({ 
+            color: 0x444444, // 濃いグレーに変更
+            roughness: 0.8,
+            metalness: 0.1
+        });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true; 
+        scene.add(ground);
+
+        // ========================================
+        // 4. アトラクションの作成 (変更なし)
+        // ========================================
+        
+        const attractionGroup = new THREE.Group(); 
+        attractionGroup.position.y = PIVOT_HEIGHT;
+        scene.add(attractionGroup);
+
+        const metalMaterial = new THREE.MeshPhongMaterial({ color: 0x999999, specular: 0xffffff, shininess: 80 }); 
+        const redMaterial = new THREE.MeshPhongMaterial({ color: 0xff0000, specular: 0xffffff, shininess: 50 });
+        const yellowMaterial = new THREE.MeshPhongMaterial({ color: 0xffff00, specular: 0xffffff, shininess: 50 });
+        const greenMaterial = new THREE.MeshPhongMaterial({ color: 0x008000, specular: 0xffffff, shininess: 50 });
+        
+        // ----------------------------------------
+        // 1. 回転プラットフォームグループ (傾斜の制御)
+        const rotatingPlatformGroup = new THREE.Group();
+        rotatingPlatformGroup.rotation.x = TILT_ANGLE; 
+        attractionGroup.add(rotatingPlatformGroup);
+
+        // 🔩 中央の土台/支柱 (緑赤黄の3色)
+        const poleRadiusBottom = PLATFORM_RADIUS / 3;
+        const poleRadiusTop = PLATFORM_RADIUS / 4;
+        const poleSegmentHeight = CENTER_POLE_HEIGHT / 3;
+        const poleYOffset = CENTER_POLE_HEIGHT / 2 - PIVOT_HEIGHT;
+        const verticalCorrection = -TILT_ANGLE; 
+
+        // 緑セグメント (上部)
+        const greenPole = new THREE.Mesh(
+            new THREE.CylinderGeometry(poleRadiusTop, (poleRadiusTop + poleRadiusBottom) / 2, poleSegmentHeight, 32),
+            greenMaterial
+        );
+        greenPole.position.y = poleYOffset + poleSegmentHeight;
+        greenPole.rotation.x = verticalCorrection;
+        attractionGroup.add(greenPole);
+
+        // 赤セグメント (中央部)
+        const redPole = new THREE.Mesh(
+            new THREE.CylinderGeometry((poleRadiusTop + poleRadiusBottom) / 2, (poleRadiusTop + poleRadiusBottom) / 2, poleSegmentHeight, 32),
+            redMaterial
+        );
+        redPole.position.y = poleYOffset;
+        redPole.rotation.x = verticalCorrection;
+        attractionGroup.add(redPole);
+
+        // 黄セグメント (下部)
+        const yellowPole = new THREE.Mesh(
+            new THREE.CylinderGeometry((poleRadiusTop + poleRadiusBottom) / 2, poleRadiusBottom, poleSegmentHeight, 32),
+            yellowMaterial
+        );
+        yellowPole.position.y = poleYOffset - poleSegmentHeight;
+        yellowPole.rotation.x = verticalCorrection;
+        attractionGroup.add(yellowPole);
+        
+        // 🎡 メインプラットフォーム (回転する円盤 - 赤茶色)
+        const platformGeometry = new THREE.CylinderGeometry(PLATFORM_RADIUS, PLATFORM_RADIUS, PLATFORM_HEIGHT, 64); 
+        const platformMaterial = new THREE.MeshPhongMaterial({ color: 0xdc5b5b, specular: 0xffffff, shininess: 30 }); 
+        const platformMesh = new THREE.Mesh(platformGeometry, platformMaterial);
+        platformMesh.position.y = -PLATFORM_HEIGHT / 2; 
+        platformMesh.receiveShadow = true;
+        rotatingPlatformGroup.add(platformMesh);
+
+        // ----------------------------------------
+        // 2. ゴンドラの作成と配置 
+        
+        const gondolaCabinHeight = CABIN_SIZE_Y / 2; 
+        const gondolaBaseOffset = PLATFORM_HEIGHT / 2 + gondolaCabinHeight; 
+
+        for (let i = 0; i < GONDOLA_COUNT; i++) {
+            const angle = (i / GONDOLA_COUNT) * Math.PI * 2;
+            const x = Math.cos(angle) * GONDOLA_DISTANCE;
+            const z = Math.sin(angle) * GONDOLA_DISTANCE;
+            
+            const gondolaPivot = new THREE.Group();
+            gondolaPivot.position.set(x, gondolaBaseOffset, z); 
+            rotatingPlatformGroup.add(gondolaPivot);
+
+            const gondolaMeshGroup = new THREE.Group(); 
+            gondolaPivot.add(gondolaMeshGroup); 
+            gondolaMeshGroup.rotation.y = angle + Math.PI / 2; 
+            gondolaMeshGroup.userData.isGondola = true; 
+
+            const baseShape = new THREE.BoxGeometry(CABIN_SIZE_X, CABIN_SIZE_Y, CABIN_SIZE_Z);
+            const baseMesh = new THREE.Mesh(baseShape, greenMaterial);
+            gondolaMeshGroup.add(baseMesh);
+
+            const topShape = new THREE.BoxGeometry(CABIN_SIZE_X * 0.8, CABIN_SIZE_Y * 0.5, CABIN_SIZE_Z * 0.8);
+            const topMesh = new THREE.Mesh(topShape, yellowMaterial);
+            topMesh.position.y = CABIN_SIZE_Y * 0.5 + CABIN_SIZE_Y * 0.25;
+            gondolaMeshGroup.add(topMesh);
+            
+            const frameShape = new THREE.TorusGeometry(CABIN_SIZE_X * 0.5, 0.2, 8, 16);
+            const frameMesh = new THREE.Mesh(frameShape, redMaterial);
+            frameMesh.rotation.x = Math.PI / 2;
+            frameMesh.position.y = CABIN_SIZE_Y * 0.5;
+            gondolaMeshGroup.add(frameMesh);
+            
+            const seat = new THREE.Mesh(new THREE.BoxGeometry(CABIN_SIZE_X * 0.6, 0.5, 2), redMaterial);
+            seat.position.y = -CABIN_SIZE_Y * 0.4;
+            gondolaMeshGroup.add(seat);
+        }
+        
+        // ----------------------------------------
+        // 3. 看板と装飾の表現 
+        // ----------------------------------------
+        
+        const signGroup = new THREE.Group();
+        signGroup.position.set(0, PIVOT_HEIGHT + PLATFORM_HEIGHT * 5, -PLATFORM_RADIUS); 
+        scene.add(signGroup);
+
+        const signPoleGeometry = new THREE.CylinderGeometry(1, 1, PLATFORM_HEIGHT * 4, 8);
+        const signPole = new THREE.Mesh(signPoleGeometry, metalMaterial);
+        signPole.position.y = -PLATFORM_HEIGHT * 2;
+        signGroup.add(signPole);
+
+        const signShape = new THREE.BoxGeometry(PLATFORM_RADIUS * 1.5, PLATFORM_RADIUS * 0.5, 1);
+        const signMesh = new THREE.Mesh(signShape, redMaterial);
+        signMesh.position.y = 0;
+        signMesh.castShadow = true;
+
+        const signDetailGeometry = new THREE.PlaneGeometry(PLATFORM_RADIUS * 1.2, PLATFORM_RADIUS * 0.4);
+        const signDetailMaterial = new THREE.MeshPhongMaterial({ color: 0xffffff });
+        const signDetail = new THREE.Mesh(signDetailGeometry, signDetailMaterial);
+        signDetail.position.z = 0.51; 
+        signMesh.add(signDetail);
+        
+        signGroup.add(signMesh);
+
+        // ----------------------------------------
+        // 4. 外周のフェンス
+        // ----------------------------------------
+        
+        const railingRadius = PLATFORM_RADIUS + 5;
+        const railingHeight = 5;
+
+        const fenceBaseGeometry = new THREE.CylinderGeometry(railingRadius, railingRadius, railingHeight, 64, 1, true);
+        const fenceBaseMaterial = new THREE.MeshPhongMaterial({ color: 0xcccccc });
+        const fenceBase = new THREE.Mesh(fenceBaseGeometry, fenceBaseMaterial);
+        fenceBase.position.y = railingHeight / 2;
+        scene.add(fenceBase);
+
+        const railTorusGeometry = new THREE.TorusGeometry(railingRadius, 0.5, 16, 100);
+        const railTorus = new THREE.Mesh(railTorusGeometry, redMaterial);
+        railTorus.rotation.x = Math.PI / 2;
+        railTorus.position.y = railingHeight;
+        scene.add(railTorus);
+
+
+        // ========================================
+        // 5. MediaPipe Handsの統合と制御 (変更なし)
+        // ========================================
+        
+        const videoElement = document.getElementById('video');
+        const loadingElement = document.getElementById('loading');
+        const handStatusElement = document.getElementById('hand-status');
+        
+        const hands = new Hands({
+            locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }
+        });
+        
+        hands.setOptions({
+            maxNumHands: 1, 
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                
+                const handedness = results.multiHandedness[0].label;
+                
+                if (handedness === 'Left') {
+                    handDetected = true;
+                    handStatusElement.textContent = '✅ 右手を検出中 (アトラクション動作中)';
+                    handStatusElement.classList.add('detected');
+                } else {
+                    handDetected = false;
+                    handStatusElement.textContent = `(右手を映してください)`;
+                    handStatusElement.classList.remove('detected');
+                }
+            } else {
+                handDetected = false;
+                handStatusElement.textContent = '❌ 手を検出していません';
+                handStatusElement.classList.remove('detected');
+            }
+        });
+        
+        const camera_mediapipe = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        
+        camera_mediapipe.start().then(() => {
+            loadingElement.style.display = 'none';
+            console.log('カメラとAIモデルの準備完了！');
+        }).catch((error) => {
+            loadingElement.innerHTML = '⚠️ カメラの起動に失敗しました<br><small>' + error.message + '</small>';
+            console.error('カメラエラー:', error);
+        });
+
+        // ========================================
+        // 6. アニメーションループ (回転動作)
+        // ========================================
+        
+        const clock = new THREE.Clock(); 
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const delta = clock.getDelta(); 
+            const elapsedTime = clock.getElapsedTime(); 
+            
+            if (handDetected) {
+                rotationSpeed += (TARGET_ROTATION_SPEED - rotationSpeed) * ACCELERATION;
+            } else {
+                rotationSpeed = 0;
+            }
+
+            // 1. 傾斜した回転プラットフォームグループをY軸周りに回転させる
+            rotatingPlatformGroup.rotation.y += rotationSpeed; 
+            
+            // 2. ゴンドラ自身の自己回転を制御
+            rotatingPlatformGroup.traverse((object) => {
+                if (object.userData.isGondola) {
+                    if (rotationSpeed > 0) {
+                        object.rotation.y += GONDOLA_ROTATION_SPEED;
+                    } 
+                }
+            });
+
+            renderer.render(scene, camera);
+        }
+        
+        animate();
+        
+        // ウィンドウサイズ変更時の処理
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>

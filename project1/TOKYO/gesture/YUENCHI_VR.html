@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YUENCHI VR - Pro Realistic Edition</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body { margin: 0; padding: 0; background: #000; font-family: 'Inter', sans-serif; overflow: hidden; }
+        #overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: white; z-index: 10; background: rgba(0,0,0,0.85);
+        }
+        #info-card {
+            background: rgba(15, 15, 35, 0.95); backdrop-filter: blur(20px);
+            padding: 40px; border-radius: 30px; border: 1px solid rgba(255, 255, 255, 0.2);
+            text-align: center; max-width: 600px;
+        }
+        .xr-button {
+            background: linear-gradient(135deg, #ff9a9e, #fad0c4); border: none;
+            color: black; padding: 20px 40px; border-radius: 15px;
+            cursor: pointer; font-weight: 700; font-size: 1.2em; transition: 0.3s;
+        }
+    </style>
+</head>
+<body>
+    <div id="overlay">
+        <div id="info-card">
+            <h1>🎡 YUENCHI VR REALISTIC</h1>
+            <p>アトラクションの細部まで再現したリアルな遊園地です。<br>VRハンドトラッキングによるジェスチャー操作に対応しています。</p>
+            <div id="xr-buttons"></div>
+        </div>
+    </div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+
+        // --- 状態管理用変数 ---
+        let leftHandActive = false, rightHandActive = false, bothHandsPeace = false;
+        let lastRightY = 0.5, ferrisExtraSpeed = 0;
+        let carouselSpeed = 0, carnivalSpeed = 0, coasterPos = 0, coasterSpeed = 0, shirasagiY = 10.5;
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87ceeb); // 青空
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2000);
+        const userGroup = new THREE.Group();
+        userGroup.position.set(0, 0, 100);
+        scene.add(userGroup);
+        userGroup.add(camera);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.xr.enabled = true;
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        // --- 照明 ---
+        scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+        const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+        sun.position.set(100, 200, 100);
+        sun.castShadow = true;
+        scene.add(sun);
+
+        // --- 地面 (鮮やかな緑の芝生) ---
+        const ground = new THREE.Mesh(
+            new THREE.PlaneGeometry(1500, 1500),
+            new THREE.MeshStandardMaterial({ color: 0x32cd32, roughness: 0.8 })
+        );
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        // 基本マテリアル
+        const metalMat = new THREE.MeshPhongMaterial({ color: 0xcccccc, specular: 0x999999, shininess: 80 });
+        const redMat = new THREE.MeshPhongMaterial({ color: 0xff0000, specular: 0xffffff, shininess: 50 });
+        const yellowMat = new THREE.MeshPhongMaterial({ color: 0xffff00, specular: 0xffffff, shininess: 50 });
+        const blueMat = new THREE.MeshPhongMaterial({ color: 0x4169E1, specular: 0xffffff, shininess: 70 });
+        const baseWoodMat = new THREE.MeshPhongMaterial({ color: 0x8b4513, specular: 0x999999, shininess: 30 });
+
+        // ========================================
+        // アトラクション構築 (YUENCHI.html 構造完全再現)
+        // ========================================
+
+        // 1. メリーゴーランド (左奥)
+        const carousel = new THREE.Group();
+        carousel.position.set(-60, 0, -40); 
+        scene.add(carousel);
+        
+        const cBase = new THREE.Mesh(new THREE.CylinderGeometry(35, 35, 2, 64), baseWoodMat);
+        cBase.position.y = 1; // 地面の上に置く
+        carousel.add(cBase);
+
+        const spinCarousel = new THREE.Group();
+        spinCarousel.position.y = 2; 
+        carousel.add(spinCarousel);
+        spinCarousel.add(new THREE.Mesh(new THREE.CylinderGeometry(30, 30, 1, 64), metalMat));
+        const cRoof = new THREE.Mesh(new THREE.ConeGeometry(32, 10, 64), redMat);
+        cRoof.position.y = 21;
+        spinCarousel.add(cRoof);
+        
+        for(let i=0; i<12; i++) {
+            const horse = new THREE.Mesh(new THREE.BoxGeometry(2, 4, 6), new THREE.MeshPhongMaterial({color: 0xffe4b5}));
+            const angle = (i/12)*Math.PI*2;
+            horse.position.set(Math.cos(angle)*22, 5, Math.sin(angle)*22);
+            horse.userData = { offset: angle };
+            spinCarousel.add(horse);
+            const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 20), metalMat);
+            pole.position.set(Math.cos(angle)*22, 10, Math.sin(angle)*22);
+            spinCarousel.add(pole);
+        }
+
+        // 2. カーニバルライド (右奥) - 3色ポール再現
+        const carnival = new THREE.Group();
+        carnival.position.set(60, 0, -40);
+        scene.add(carnival);
+        
+        const carnBase = new THREE.Mesh(new THREE.CylinderGeometry(40, 40, 2, 64), baseWoodMat);
+        carnBase.position.y = 1;
+        carnival.add(carnBase);
+
+        // 3色センターポール (YUENCHI準拠)
+        const poleH = 30;
+        const gPole = new THREE.Mesh(new THREE.CylinderGeometry(8, 9, poleH/3, 32), new THREE.MeshPhongMaterial({color: 0x008000}));
+        gPole.position.y = poleH * 0.8; carnival.add(gPole);
+        const rPole = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, poleH/3, 32), redMat);
+        rPole.position.y = poleH * 0.5; carnival.add(rPole);
+        const yPole = new THREE.Mesh(new THREE.CylinderGeometry(9, 10, poleH/3, 32), yellowMat);
+        yPole.position.y = poleH * 0.2; carnival.add(yPole);
+
+        const spinCarnival = new THREE.Group();
+        spinCarnival.position.y = 2; // 土台の上
+        spinCarnival.rotation.x = Math.PI / 15; // 傾き
+        carnival.add(spinCarnival);
+        spinCarnival.add(new THREE.Mesh(new THREE.CylinderGeometry(35, 35, 2, 64), new THREE.MeshPhongMaterial({color: 0xdc5b5b})));
+
+        // ゴンドラ構造
+        for (let i = 0; i < 16; i++) {
+            const angle = (i / 16) * Math.PI * 2;
+            const gPos = new THREE.Group();
+            gPos.position.set(Math.cos(angle)*28, 4, Math.sin(angle)*28);
+            spinCarnival.add(gPos);
+            const box = new THREE.Mesh(new THREE.BoxGeometry(5, 3, 4), new THREE.MeshPhongMaterial({color: 0x008000}));
+            gPos.add(box);
+            const frame = new THREE.Mesh(new THREE.TorusGeometry(2.5, 0.2, 8, 16), redMat);
+            frame.rotation.x = Math.PI/2; frame.position.y = 1.5; gPos.add(frame);
+        }
+
+        // 3. ジェットコースター (中央)
+        const coasterCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(0, 0, 0), new THREE.Vector3(50, 15, 0), new THREE.Vector3(100, 50, 50),
+            new THREE.Vector3(50, 30, 100), new THREE.Vector3(-50, 10, 50), new THREE.Vector3(0, 0, 0)
+        ], true);
+        const rail = new THREE.Mesh(new THREE.TubeGeometry(coasterCurve, 100, 1.2, 8, true), metalMat);
+        scene.add(rail);
+        const coasterCar = new THREE.Mesh(new THREE.BoxGeometry(5, 3, 8), redMat);
+        scene.add(coasterCar);
+
+        // 4. シラサギタワー (左手前) - 赤/グレーの柱再現
+        const shirasagi = new THREE.Group();
+        shirasagi.position.set(-80, 0, 80);
+        scene.add(shirasagi);
+        
+        const sFloor = new THREE.Mesh(new THREE.CylinderGeometry(23, 23, 1, 64), new THREE.MeshPhongMaterial({color: 0x6495ED}));
+        sFloor.position.y = 0.5; shirasagi.add(sFloor);
+
+        // 赤の太い柱 (下部)
+        const sPoleBottom = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.5, 28, 32), redMat);
+        sPoleBottom.position.y = 15; shirasagi.add(sPoleBottom);
+        // グレーの細い柱 (上部)
+        const sPoleTop = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 3.5, 12, 32), new THREE.MeshPhongMaterial({color: 0x555555}));
+        sPoleTop.position.y = 35; shirasagi.add(sPoleTop);
+
+        const sSpinGroup = new THREE.Group();
+        sSpinGroup.position.y = shirasagiY;
+        shirasagi.add(sSpinGroup);
+        const sCabin = new THREE.Mesh(new THREE.CylinderGeometry(15, 15, 3, 32), blueMat);
+        sSpinGroup.add(sCabin);
+        // シラサギの屋根
+        for(let i=0; i<4; i++) {
+            const angle = (i/4)*Math.PI*2;
+            const roof = new THREE.Mesh(new THREE.ConeGeometry(5, 4, 16), new THREE.MeshPhongMaterial({color: 0xffffff}));
+            roof.position.set(Math.cos(angle)*13, 5, Math.sin(angle)*13);
+            sSpinGroup.add(roof);
+        }
+
+        // 5. 観覧車 (中央奥)
+        const ferris = new THREE.Group();
+        ferris.position.set(0, 75, -120);
+        scene.add(ferris);
+        const fBase = new THREE.Mesh(new THREE.CylinderGeometry(50, 50, 2, 64), baseWoodMat);
+        fBase.position.y = -74; ferris.add(fBase);
+
+        const spinFerris = new THREE.Group();
+        ferris.add(spinFerris);
+        spinFerris.add(new THREE.Mesh(new THREE.TorusGeometry(65, 1.5, 16, 100), metalMat));
+        // A型支柱
+        const p1 = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 130), metalMat);
+        p1.position.set(0, -35, -12); p1.rotation.z = 0.35; ferris.add(p1);
+        const p2 = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 130), metalMat);
+        p2.position.set(0, -35, 12); p2.rotation.z = -0.35; ferris.add(p2);
+
+        for(let i=0; i<24; i++){
+            const angle = (i/24)*Math.PI*2;
+            const cabin = new THREE.Mesh(new THREE.BoxGeometry(7,7,7), new THREE.MeshStandardMaterial({color: new THREE.Color().setHSL(i/24, 1, 0.5)}));
+            cabin.position.set(Math.cos(angle)*65, Math.sin(angle)*65, 0);
+            cabin.userData.isCabin = true;
+            spinFerris.add(cabin);
+        }
+
+        // ========================================
+        // VR ハンド & UIパネル
+        // ========================================
+        const handFactory = new XRHandModelFactory();
+        const handL = renderer.xr.getHand(0);
+        handL.add(handFactory.createHandModel(handL, 'mesh'));
+        scene.add(handL);
+        const handR = renderer.xr.getHand(1);
+        handR.add(handFactory.createHandModel(handR, 'mesh'));
+        scene.add(handR);
+
+        function createUI() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512; canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            const tex = new THREE.CanvasTexture(canvas);
+            const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), new THREE.MeshBasicMaterial({ map: tex, transparent: true }));
+            mesh.position.set(-1.8, 1.2, -2.5); mesh.rotation.y = 0.3;
+            camera.add(mesh);
+            return { ctx, tex };
+        }
+        const ui = createUI();
+
+        function updateUI(gName) {
+            const ctx = ui.ctx;
+            ctx.clearRect(0,0,512,512);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+            ctx.roundRect(0, 0, 512, 512, 30); ctx.fill();
+            ctx.fillStyle = '#333'; ctx.font = 'bold 36px sans-serif';
+            ctx.fillText('🎡 YUENCHI VR STATUS', 40, 70);
+            ctx.font = '22px sans-serif';
+            ctx.fillText('🎠 左手: メリーゴーランド', 40, 130);
+            ctx.fillText('🎪 右手: カーニバル', 40, 180);
+            ctx.fillText('🎢 両手: ジェットコースター', 40, 230);
+            ctx.fillText('🕊️ 両手ピース: シラサギタワー', 40, 280);
+            ctx.fillText('🎡 右手上下: 観覧車加速', 40, 330);
+            ctx.fillStyle = '#ff0055'; ctx.font = 'bold 30px sans-serif';
+            ctx.fillText('検出中: ' + (gName || '待機中'), 40, 460);
+            ui.tex.needsUpdate = true;
+        }
+
+        function checkPeace(hand) {
+            if (!hand || !hand.joints || !hand.joints['index-finger-tip']) return false;
+            const joints = hand.joints;
+            const indexUp = joints['index-finger-tip'].position.y > joints['index-finger-phalanx-proximal'].position.y;
+            const middleUp = joints['middle-finger-tip'].position.y > joints['middle-finger-phalanx-proximal'].position.y;
+            const ringDown = joints['ring-finger-tip'].position.y < joints['ring-finger-phalanx-proximal'].position.y;
+            return indexUp && middleUp && ringDown;
+        }
+
+        // --- メインループ ---
+        const clock = new THREE.Clock();
+        renderer.setAnimationLoop(() => {
+            const delta = clock.getDelta();
+            const elapsed = clock.getElapsedTime();
+            const session = renderer.xr.getSession();
+
+            leftHandActive = false; rightHandActive = false; bothHandsPeace = false;
+            let currentGesture = "";
+
+            if (session) {
+                for (const source of session.inputSources) {
+                    if (source.gamepad && source.gamepad.buttons[0].pressed) {
+                        const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+                        userGroup.position.add(dir.multiplyScalar(0.15));
+                    }
+                    if (source.handedness === 'left') leftHandActive = true;
+                    if (source.handedness === 'right') {
+                        rightHandActive = true;
+                        if (source.hand) {
+                            const wrist = source.hand.get('wrist');
+                            const frame = renderer.xr.getFrame();
+                            const pose = frame.getJointPose(wrist, renderer.xr.getReferenceSpace());
+                            if (pose) {
+                                const ry = pose.transform.position.y;
+                                let diff = Math.abs(ry - lastRightY);
+                                if (diff > 0.01) ferrisExtraSpeed += diff * 0.15;
+                                lastRightY = ry;
+                            }
+                        }
+                    }
+                }
+                if (checkPeace(handL) && checkPeace(handR)) {
+                    bothHandsPeace = true;
+                    currentGesture = "🕊️ シラサギタワー";
+                } else if (leftHandActive && rightHandActive) {
+                    currentGesture = "🎢 ジェットコースター";
+                } else if (leftHandActive) {
+                    currentGesture = "🎠 メリーゴーランド";
+                } else if (rightHandActive) {
+                    currentGesture = "🎪 カーニバルライド";
+                }
+            }
+
+            // アニメーション適用
+            carouselSpeed = leftHandActive ? 0.02 : carouselSpeed * 0.98;
+            spinCarousel.rotation.y += carouselSpeed;
+            spinCarousel.children.forEach(c => { 
+                if(c.userData.offset) c.position.y = 5 + Math.sin(elapsed*3 + c.userData.offset)*3; 
+            });
+
+            carnivalSpeed = rightHandActive ? 0.04 : carnivalSpeed * 0.98;
+            spinCarnival.rotation.y += carnivalSpeed;
+
+            if (leftHandActive && rightHandActive) coasterSpeed += 0.0003;
+            else coasterSpeed *= 0.98;
+            coasterPos = (coasterPos + coasterSpeed) % 1;
+            coasterCar.position.copy(coasterCurve.getPointAt(coasterPos));
+            coasterCar.lookAt(coasterCurve.getPointAt((coasterPos + 0.01)%1));
+
+            if (bothHandsPeace) shirasagiY = 25 + Math.sin(elapsed * 2) * 15;
+            else shirasagiY = Math.max(10.5, shirasagiY - 0.3);
+            sSpinGroup.position.y = shirasagiY;
+            sSpinGroup.rotation.y += 0.01;
+
+            ferrisExtraSpeed *= 0.96;
+            spinFerris.rotation.z -= (0.005 + ferrisExtraSpeed);
+            spinFerris.children.forEach(c => { 
+                if(c.userData.isCabin) c.rotation.z = -spinFerris.rotation.z; 
+            });
+
+            updateUI(currentGesture);
+            renderer.render(scene, camera);
+        });
+
+        if (navigator.xr) {
+            navigator.xr.isSessionSupported('immersive-vr').then(sup => {
+                if(sup) {
+                    const btn = document.createElement('button');
+                    btn.className = 'xr-button'; btn.textContent = 'VR遊園地を開始';
+                    btn.onclick = () => {
+                        navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] })
+                        .then(s => { renderer.xr.setSession(s); document.getElementById('overlay').style.display='none'; });
+                    };
+                    document.getElementById('xr-buttons').appendChild(btn);
+                }
+            });
+        }
+    </script>
+</body>
+</html>

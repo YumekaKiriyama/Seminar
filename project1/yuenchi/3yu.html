@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3Dジェットコースター - 慣性走行</title>
+    <style>
+        /* ========================================
+           CSS: スタイル設定 (変更なし)
+           ======================================== */
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #f0f0f0; 
+        }
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+        
+        #video {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 160px;
+            height: 120px;
+            border: 3px solid #666;
+            border-radius: 8px;
+            z-index: 10;
+            transform: scaleX(-1);
+        }
+        
+        #hand-status {
+            position: absolute;
+            bottom: 160px;
+            right: 20px;
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 8px 12px;
+            border-radius: 8px;
+            font-size: 14px;
+            z-index: 10;
+        }
+        
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 30px;
+            border-radius: 12px;
+            font-size: 18px;
+            z-index: 100;
+            text-align: center;
+        }
+        
+        .detected {
+            background: rgba(0, 150, 0, 0.7) !important;
+        }
+        
+        #info-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #333; 
+            background: rgba(255, 255, 255, 0.8);
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            z-index: 10;
+            max-width: 350px;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">
+        🤚 カメラとAIモデルを読み込み中...<br>
+        <small>カメラへのアクセスを許可してください</small>
+    </div>
+    
+    <div id="info-overlay">
+        🎢 <strong>ジェットコースターを両手検出で操作</strong><br>
+        両手を映すとスタート・加速します。一度動けば、手を離しても慣性でゴールまで戻ります。<br>
+        <small>ゴール後、再度両手を映すとリスタートします。</small>
+    </div>
+    
+    <div id="hand-status">
+        ❌ 手を検出していません
+    </div>
+
+    <video id="video" autoplay playsinline></video>
+    
+    <canvas id="canvas"></canvas>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    
+    <script>
+        // ========================================
+        // 1. 設定値の調整
+        // ========================================
+        
+        const TRACK_LENGTH = 200;       
+        const CAR_COUNT = 4;            
+        const CAR_SIZE = 5;             
+        
+        // MediaPipe 関連の変数
+        let rightHandDetected = false;
+        let leftHandDetected = false;
+        
+        let currentPosition = 0;        
+        let currentSpeed = 0;           
+        const TARGET_SPEED = 0.005;     
+        const ACCELERATION = 0.05;      
+        const FRICTION = 0.995;         // 慣性を表現する摩擦係数 (1.0に近いほど減速が遅い)
+
+        // ========================================
+        // 2. Three.jsの基本セットアップ (変更なし)
+        // ========================================
+        
+        const scene = new THREE.Scene();
+        const canvas = document.getElementById('canvas');
+        
+        const camera = new THREE.PerspectiveCamera(
+            75, 
+            window.innerWidth / window.innerHeight,
+            0.1,
+            2000 
+        );
+        camera.position.set(-60, 30, 80); 
+        camera.lookAt(0, 15, 0); 
+        
+        const renderer = new THREE.WebGLRenderer({ 
+            canvas: canvas,
+            antialias: true
+        });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setClearColor(0x87ceeb); 
+        renderer.shadowMap.enabled = true; 
+        
+        // ========================================
+        // 3. 環境と照明 (変更なし)
+        // ========================================
+        
+        const light = new THREE.DirectionalLight(0xffffff, 2.5); 
+        light.position.set(100, 200, 100);
+        light.castShadow = true; 
+        light.shadow.mapSize.width = 2048; 
+        light.shadow.mapSize.height = 2048;
+        light.shadow.camera.left = -150;
+        light.shadow.camera.right = 150;
+        light.shadow.camera.top = 150;
+        light.shadow.camera.bottom = -150;
+        light.shadow.camera.near = 0.5;
+        light.shadow.camera.far = 500;
+        scene.add(light);
+        
+        const ambientLight = new THREE.AmbientLight(0x404040, 1.2); 
+        scene.add(ambientLight);
+        
+        // 🟩 地面 (アスファルト)
+        const groundGeometry = new THREE.PlaneGeometry(1000, 1000); 
+        const groundMaterial = new THREE.MeshStandardMaterial({ 
+            color: 0x444444, 
+            roughness: 0.8,
+            metalness: 0.1
+        });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true; 
+        scene.add(ground);
+
+        // ========================================
+        // 4. ジェットコースターのレールの作成 (変更なし)
+        // ========================================
+        
+        const curvePoints = [
+            new THREE.Vector3( 0, 0, 0 ),        
+            new THREE.Vector3( 50, 10, 0 ),       
+            new THREE.Vector3( 100, 50, 50 ),     
+            new THREE.Vector3( 50, 30, 100 ),     
+            new THREE.Vector3( -50, 10, 50 ),     
+            new THREE.Vector3( -10, 5, -20 ),      
+            new THREE.Vector3( 0, 0, 0 )          
+        ];
+        
+        const railCurve = new THREE.CatmullRomCurve3(curvePoints, false); 
+
+        const railMaterial = new THREE.MeshPhongMaterial({ color: 0xffffff, specular: 0xcccccc, shininess: 80 }); 
+        const railGeometry = new THREE.TubeGeometry(railCurve, 200, 1.5, 8, false); 
+        const railMesh = new THREE.Mesh(railGeometry, railMaterial);
+        scene.add(railMesh);
+
+        const supportMaterial = new THREE.MeshPhongMaterial({ color: 0xaaaaaa, specular: 0x999999, shininess: 50 }); 
+        const supportGeometry = new THREE.CylinderGeometry(1, 1, 100, 8); 
+
+        for (let i = 0; i < curvePoints.length - 1; i++) {
+            const start = curvePoints[i];
+            const height = start.y;
+            if (height > 5) { 
+                const support = new THREE.Mesh(supportGeometry, supportMaterial);
+                support.scale.y = height / 100;
+                support.position.copy(start);
+                support.position.y = height / 2;
+                scene.add(support);
+            }
+        }
+        
+        const homeGeometry = new THREE.BoxGeometry(10, 5, 20);
+        const homeMaterial = new THREE.MeshPhongMaterial({ color: 0x8b4513, specular: 0x999999, shininess: 30 }); 
+        const homeMesh = new THREE.Mesh(homeGeometry, homeMaterial);
+        homeMesh.position.set(0, 2.5, 0); 
+        homeMesh.receiveShadow = true;
+        scene.add(homeMesh);
+
+        // ========================================
+        // 5. 車両の作成 (変更なし)
+        // ========================================
+        
+        const trainGroup = new THREE.Group();
+        scene.add(trainGroup);
+        
+        const silverMaterial = new THREE.MeshPhongMaterial({ color: 0xcccccc, specular: 0xffffff, shininess: 150 }); 
+        const redSeatMaterial = new THREE.MeshPhongMaterial({ color: 0xff0000, specular: 0x999999, shininess: 50 }); 
+        
+        const carBodyGeometry = new THREE.BoxGeometry(CAR_SIZE, CAR_SIZE, CAR_SIZE * 1.5);
+        const seatGeometry = new THREE.BoxGeometry(CAR_SIZE * 0.9, CAR_SIZE * 0.8, CAR_SIZE * 0.9); 
+        
+        const cars = [];
+        
+        for (let i = 0; i < CAR_COUNT; i++) {
+            const carGroup = new THREE.Group();
+            
+            if (i > 0) {
+                const carBody = new THREE.Mesh(carBodyGeometry, silverMaterial);
+                carBody.position.y = CAR_SIZE * 0.5;
+                carBody.castShadow = true;
+                carGroup.add(carBody);
+                
+                const seatMesh = new THREE.Mesh(seatGeometry, redSeatMaterial);
+                seatMesh.position.y = CAR_SIZE * 0.5 + CAR_SIZE * 0.4; 
+                seatMesh.position.z = -CAR_SIZE * 0.2; 
+                carGroup.add(seatMesh);
+                
+            } else {
+                const headShape = new THREE.Shape();
+                headShape.moveTo(-CAR_SIZE * 0.5, CAR_SIZE * 0.5);
+                headShape.lineTo(CAR_SIZE * 0.5, CAR_SIZE * 0.5);
+                headShape.lineTo(CAR_SIZE * 0.3, -CAR_SIZE * 0.5);
+                headShape.lineTo(-CAR_SIZE * 0.3, -CAR_SIZE * 0.5);
+                
+                const extrudeSettings = { steps: 1, depth: CAR_SIZE * 1.5, bevelEnabled: false };
+                
+                const headGeometry = new THREE.ExtrudeGeometry(headShape, extrudeSettings);
+                const headCar = new THREE.Mesh(headGeometry, silverMaterial);
+                headCar.rotation.x = Math.PI / 2; 
+                headCar.position.set(0, CAR_SIZE * 0.5, -CAR_SIZE * 0.75);
+                headCar.castShadow = true;
+                carGroup.add(headCar);
+
+                const seatMesh = new THREE.Mesh(seatGeometry, redSeatMaterial);
+                seatMesh.position.y = CAR_SIZE * 0.5 + CAR_SIZE * 0.4;
+                seatMesh.position.z = -CAR_SIZE * 0.3;
+                carGroup.add(seatMesh);
+            }
+            
+            trainGroup.add(carGroup);
+            cars.push(carGroup);
+        }
+
+        // ========================================
+        // 6. MediaPipe Handsの統合と制御 (変更なし)
+        // ========================================
+        
+        const videoElement = document.getElementById('video');
+        const loadingElement = document.getElementById('loading');
+        const handStatusElement = document.getElementById('hand-status');
+        
+        const hands = new Hands({
+            locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }
+        });
+        
+        hands.setOptions({
+            maxNumHands: 2, 
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        
+        hands.onResults((results) => {
+            rightHandDetected = false;
+            leftHandDetected = false;
+
+            if (results.multiHandLandmarks && results.multiHandedness) {
+                for (let i = 0; i < results.multiHandedness.length; i++) {
+                    const handedness = results.multiHandedness[i].label;
+                    if (handedness === 'Right') {
+                        rightHandDetected = true;
+                    }
+                    if (handedness === 'Left') {
+                        leftHandDetected = true;
+                    }
+                }
+            }
+            
+            const bothDetected = rightHandDetected && leftHandDetected;
+
+            if (bothDetected) {
+                handStatusElement.textContent = '✅ 両手を検出中 (走行中)';
+                handStatusElement.classList.add('detected');
+            } else if (rightHandDetected || leftHandDetected) {
+                handStatusElement.textContent = '⚠️ 片手のみ検出中';
+                handStatusElement.classList.remove('detected');
+            } else {
+                handStatusElement.textContent = '❌ 手を検出していません';
+                handStatusElement.classList.remove('detected');
+            }
+        });
+        
+        const camera_mediapipe = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        
+        camera_mediapipe.start().then(() => {
+            loadingElement.style.display = 'none';
+            console.log('カメラとAIモデルの準備完了！');
+        }).catch((error) => {
+            loadingElement.innerHTML = '⚠️ カメラの起動に失敗しました<br><small>' + error.message + '</small>';
+            console.error('カメラエラー:', error);
+        });
+
+        // ========================================
+        // 7. アニメーションループ (慣性走行ロジック)
+        // ========================================
+        
+        const clock = new THREE.Clock(); 
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const delta = clock.getDelta(); 
+            const bothDetected = rightHandDetected && leftHandDetected;
+            
+            let desiredSpeed = 0;
+            const isRunning = currentPosition > 0.0 && currentPosition < 1.0;
+
+            // --- 慣性・加速ロジック ---
+            
+            // 1. リスタート判定: ゴールに到達していて、かつ両手検出されている場合
+            if (currentPosition >= 1.0 && bothDetected) {
+                currentPosition = 0.0; // 位置をリセットしてスタート
+                currentSpeed = 0.0;   // 速度をリセット
+            }
+
+            // 2. 走行中 (スタート後ゴール前) の加速・減速判定
+            if (isRunning) {
+                if (bothDetected) {
+                    // 両手検出: 目標速度に向けて加速
+                    desiredSpeed = TARGET_SPEED;
+                    currentSpeed += (desiredSpeed - currentSpeed) * ACCELERATION;
+                } else {
+                    // 両手未検出: 慣性による自然な減速
+                    currentSpeed *= FRICTION; 
+                }
+            } else if (currentPosition === 0.0 && bothDetected) {
+                // スタート地点で両手検出: 加速開始
+                desiredSpeed = TARGET_SPEED;
+                currentSpeed += (desiredSpeed - currentSpeed) * ACCELERATION;
+            } else {
+                // スタート前 or ゴール後: 速度を完全に停止
+                currentSpeed = 0;
+            }
+
+
+            // 現在の位置を更新 (1.0を超えないようにクランプ)
+            currentPosition = Math.min(1.0, currentPosition + currentSpeed); 
+
+            // 車両の配置と向きを更新
+            for (let i = 0; i < cars.length; i++) {
+                const offset = i * (CAR_SIZE * 1.5 / railCurve.getLength());
+                let t = currentPosition - offset;
+                
+                // スタート前、ゴール後の車両は留める
+                if (t < 0) t = 0;
+                if (t > 1) t = 1;
+
+                const position = railCurve.getPointAt(t);
+                const tangent = railCurve.getTangentAt(t).normalize();
+                
+                cars[i].position.copy(position);
+                
+                cars[i].lookAt(position.clone().add(tangent));
+                
+                const rollAngle = Math.sin(t * Math.PI * 4) * 0.1; 
+                cars[i].rotation.z += rollAngle; 
+            }
+            
+            // ゴール到達時のメッセージ更新
+            if (currentPosition >= 1.0) {
+                 handStatusElement.textContent = '🏁 ゴールに到達！再スタートは両手を映してください。';
+                 handStatusElement.classList.add('detected');
+            }
+
+            renderer.render(scene, camera);
+        }
+        
+        animate();
+        
+        // ウィンドウサイズ変更時の処理
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>

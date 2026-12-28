@@ -1,0 +1,1152 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   <title>手の動きで天候を操る3D空間 - 日本の商店街（雷門＆浅草寺）と拍手で降る雨</title>
+   <style>
+      body {
+         margin: 0;
+         overflow: hidden;
+         font-family: Arial, sans-serif;
+         background-color: #000;
+      }
+
+      #canvas {
+         display: block;
+         width: 100%;
+         height: 100vh;
+         position: absolute;
+         top: 0;
+         left: 0;
+      }
+
+      #video {
+         position: absolute;
+         bottom: 20px;
+         right: 20px;
+         width: 240px;
+         height: 180px;
+         border: 3px solid white;
+         border-radius: 8px;
+         z-index: 10;
+         transform: scaleX(-1);
+      }
+
+      #info {
+         position: absolute;
+         top: 20px;
+         left: 20px;
+         color: white;
+         background: rgba(0, 0, 0, 0.7);
+         padding: 15px;
+         border-radius: 8px;
+         font-size: 14px;
+         z-index: 10;
+         max-width: 300px;
+      }
+
+      #time-display {
+         position: absolute;
+         top: 20px;
+         right: 20px;
+         color: white;
+         background: rgba(0, 0, 0, 0.7);
+         padding: 20px;
+         border-radius: 8px;
+         font-size: 24px;
+         font-weight: bold;
+         z-index: 10;
+      }
+
+      #loading {
+         position: absolute;
+         top: 50%;
+         left: 50%;
+         transform: translate(-50%, -50%);
+         color: white;
+         background: rgba(0, 0, 0, 0.8);
+         padding: 30px;
+         border-radius: 12px;
+         font-size: 18px;
+         z-index: 100;
+         text-align: center;
+      }
+
+      /* 🔽 追加: 初回操作プロンプトのスタイル */
+      #initial-prompt {
+         position: absolute;
+         top: 50%;
+         left: 50%;
+         transform: translate(-50%, -50%);
+         color: white;
+         background: rgba(0, 0, 0, 0.8);
+         padding: 40px 60px;
+         border-radius: 12px;
+         font-size: 32px;
+         font-weight: bold;
+         z-index: 150;
+         /* Loadingより上に */
+         text-align: center;
+         border: 5px solid #ffaa00;
+         box-shadow: 0 0 30px rgba(255, 170, 0, 0.5);
+         display: none;
+         /* 初期は非表示 */
+      }
+
+      #hand-status {
+         position: absolute;
+         bottom: 220px;
+         right: 20px;
+         color: white;
+         background: rgba(0, 0, 0, 0.7);
+         padding: 10px 15px;
+         border-radius: 8px;
+         font-size: 14px;
+         z-index: 10;
+         text-align: right;
+      }
+
+      .detected {
+         background: rgba(0, 200, 0, 0.7) !important;
+      }
+
+      /* 雨粒のスタイル */
+      .rain {
+         position: fixed;
+         top: 0;
+         left: 0;
+         width: 100%;
+         height: 100%;
+         pointer-events: none;
+         z-index: 50;
+         background-image: repeating-linear-gradient(-45deg,
+               rgba(255, 255, 255, 0),
+               rgba(255, 255, 255, 0) 1px,
+               rgba(150, 150, 255, 0.3) 1px,
+               rgba(150, 150, 255, 0.3) 2px);
+         background-size: 100px 100px;
+         animation: rain-fall 0.3s linear infinite;
+         opacity: 0;
+         transition: opacity 1s;
+      }
+
+      @keyframes rain-fall {
+         from {
+            background-position: 0 0;
+         }
+
+         to {
+            background-position: 100px 100px;
+         }
+      }
+
+      /* 雪のエフェクト */
+      .snow {
+         position: fixed;
+         top: 0;
+         left: 0;
+         width: 100%;
+         height: 100%;
+         pointer-events: none;
+         z-index: 50;
+         background-image: radial-gradient(4px 4px at 50px 50px, #fff, transparent),
+            radial-gradient(6px 6px at 100px 150px, #fff, transparent),
+            radial-gradient(3px 3px at 200px 250px, #fff, transparent);
+         background-size: 250px 250px;
+         animation: snow-fall 3s linear infinite;
+         opacity: 0;
+         transition: opacity 1s;
+      }
+
+      @keyframes snow-fall {
+         from {
+            background-position: 0 0;
+         }
+
+         to {
+            background-position: 50px 250px;
+         }
+      }
+   </style>
+
+</head>
+
+<body>
+   <div id="loading">
+      🤚 カメラとAIモデルを読み込み中...<br>
+      <small>カメラへのアクセスを許可してください</small>
+   </div>
+
+   <div id="initial-prompt">
+      最初に↓キーを押してみて下さい！
+   </div>
+
+   <div id="info">
+      <h2 class="info-title">⛩️ 参道</h2>
+      <strong>手の動きで時間を操作</strong><br>
+      ・左 → 朝（6:00）<br>
+      ・右 → 夜（22:00）<br>
+      <strong style="color: #6495ED;">・両手を近づける 👏 → 雨を降らせる/止める</strong><br>
+      <strong style="color: #FFF;">・右手をグーにする 👊 → 雪を降らせる</strong><br>
+      <strong style="color: #FFD700;">・右手の親指を立てる 👍 → 虹をかける</strong><br>
+      ⌨️ <strong>矢印キーで移動</strong><br>
+      ・↑, ↓ : 前後移動<br>
+      ・←, → : 左右移動<br><br>
+      マウスで視点を変更できます。<br><br>
+      <strong>建物の種類:</strong><br>
+      <span style="color: #8B4513;">■</span> 伝統的な家屋<br>
+      <span style="color: #FF6347;">■</span> 店舗/屋台<br>
+      <span style="color: #B0C4DE;">■</span> 公共施設<br><br>
+      🌤️ **天候はあなたの手のジェスチャー次第！**
+   </div>
+
+   <div id="hand-status">
+      手を検出していません
+   </div>
+
+   <div id="time-display">
+      <div id="current-time">12:00</div>
+   </div>
+
+
+   <div id="rain-effect" class="rain"></div>
+   <div id="snow-effect" class="snow"></div>
+   <div id="lightning-flash"></div>
+
+
+
+   <video id="video" autoplay playsinline></video>
+
+   <canvas id="canvas"></canvas>
+
+   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+   <script>
+
+      document.addEventListener('keydown', function (event) {
+         // 押されたキーがEnterキー（キーコード13）かどうかをチェック
+         if ((event.key === 'Enter' || event.keyCode === 13) && !event.isComposing) {
+            // BIRU.html と SANDO.html は同じフォルダ内にあるため、ファイル名のみを指定
+            window.location.href = 'YUENCHI.html';
+         }
+      });
+
+      // ========================================
+      // 1. 初期設定エリア
+      // ========================================
+
+      const TIME_START = 6;
+      const TIME_END = 22;
+      const SUN_SIZE = 50;
+      const MOON_SIZE = 40;
+      const SUN_DISTANCE = 800;
+      const GROUND_SIZE = 2000;
+      const BUILDING_COUNT = 80; // 商店街の建物数を調整
+      const SHOPPING_STREET_WIDTH = 150; // 商店街の幅
+      const SHOPPING_STREET_LENGTH = 800; // 商店街の長さ (雷門から浅草寺までの距離)
+      const HAND_SMOOTHING = 0.1;
+      const MOVE_SPEED = 3;
+      // 拍手判定用の閾値: 正規化されたX座標の差がこの値より小さい場合に拍手と見なす
+      const CLAP_THRESHOLD = 0.3;
+
+      // 天候状態
+      let weatherState = 'none'; // none, rain, snow, rainbow, thunder
+      let rainbowMesh = null;
+
+      // 建物の種類ごとの設定 (日本の商店街風)
+      const BUILDING_TYPES = [
+         { name: 'TraditionalHouse', color: 0x8B4513, minHeight: 30, maxHeight: 80, windowLight: 0xFFEFD5, lightIntensity: 1.0 }, // 茶色の木造家屋
+         { name: 'ShopOrStall', color: 0xFF6347, minHeight: 20, maxHeight: 50, windowLight: 0xFFD700, lightIntensity: 2.5 },  // オレンジ系の店舗や屋台
+         { name: 'PublicFacility', color: 0xB0C4DE, minHeight: 60, maxHeight: 120, windowLight: 0xADD8E6, lightIntensity: 1.2 }, // 水色系の公共施設
+      ];
+
+      // ========================================
+      // 2. Three.jsの基本セットアップ
+      // ========================================
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(
+         75,
+         window.innerWidth / window.innerHeight,
+         0.1,
+         5000
+      );
+      camera.position.set(0, 10, -50); // 初期位置を雷門の前に設定
+
+      const canvas = document.getElementById('canvas');
+      const renderer = new THREE.WebGLRenderer({
+         canvas: canvas,
+         antialias: true
+      });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+
+      // ========================================
+      // 3. ライト（光源）の設定
+      // ========================================
+
+      const sunLight = new THREE.DirectionalLight(0xffffff, 1.5);
+      sunLight.position.set(0, 200, 0);
+      sunLight.castShadow = true;
+      sunLight.shadow.mapSize.width = 2048;
+      sunLight.shadow.mapSize.height = 2048;
+      sunLight.shadow.camera.near = 0.5;
+      sunLight.shadow.camera.far = 1000;
+      sunLight.shadow.camera.left = -500;
+      sunLight.shadow.camera.right = 500;
+      sunLight.shadow.camera.top = 500;
+      sunLight.shadow.camera.bottom = -500;
+      scene.add(sunLight);
+
+      const moonLight = new THREE.DirectionalLight(0xa0a0ff, 0);
+      moonLight.position.set(0, -200, 0);
+      scene.add(moonLight);
+
+      const ambientLight = new THREE.AmbientLight(0x404040, 1);
+      scene.add(ambientLight);
+
+
+      // ========================================
+      // 4. 太陽と月の作成
+      // ========================================
+
+      const sunGeometry = new THREE.SphereGeometry(SUN_SIZE, 32, 32);
+      const sunMaterial = new THREE.MeshBasicMaterial({
+         color: 0xffff00,
+         emissive: 0xffff00,
+         emissiveIntensity: 1
+      });
+      const sun = new THREE.Mesh(sunGeometry, sunMaterial);
+      scene.add(sun);
+
+      const moonGeometry = new THREE.SphereGeometry(MOON_SIZE, 32, 32);
+      const moonMaterial = new THREE.MeshBasicMaterial({
+         color: 0xccccff,
+         emissive: 0xaaaaff,
+         emissiveIntensity: 0.5
+      });
+      const moon = new THREE.Mesh(moonGeometry, moonMaterial);
+      scene.add(moon);
+
+
+      // ========================================
+      // 5. 地面の作成（アスファルト風＆参道）
+      // ========================================
+
+      const groundGeometry = new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE);
+      const groundMaterial = new THREE.MeshStandardMaterial({
+         color: 0x3a3a3a, // アスファルトの色
+         roughness: 0.8,
+         metalness: 0.05
+      });
+      const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      // 参道（石畳風）
+      const pathGeometry = new THREE.BoxGeometry(SHOPPING_STREET_WIDTH / 2, 1, SHOPPING_STREET_LENGTH + 200);
+      const pathMaterial = new THREE.MeshStandardMaterial({
+         color: 0x6a6a6a, // 石畳の色
+         roughness: 0.9,
+         metalness: 0.1
+      });
+      const path = new THREE.Mesh(pathGeometry, pathMaterial);
+      path.position.set(0, 0.5, SHOPPING_STREET_LENGTH / 2 - 100); // 雷門の奥から浅草寺まで
+      path.receiveShadow = true;
+      scene.add(path);
+
+
+      // ========================================
+      // 6. 建物の作成（日本の商店街風）
+      // ========================================
+
+      const buildings = [];
+
+      // 窓のテクスチャ (簡易的な窓明かり)
+      const windowTexture = new THREE.CanvasTexture(
+         (function () {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const context = canvas.getContext('2d');
+            context.fillStyle = '#1c1c1c';
+            context.fillRect(0, 0, 32, 32);
+
+            // 日本風の窓をイメージ
+            for (let i = 0; i < 3; i++) {
+               const x = 2 + i * 10;
+               const y = Math.random() < 0.5 ? 4 : 18;
+               const h = 8 + Math.random() * 4;
+               const w = 6 + Math.random() * 2;
+               context.fillStyle = Math.random() < 0.7 ? '#fffacd' : '#87ceeb';
+               context.fillRect(x, y, w, h);
+            }
+            return canvas;
+         })()
+      );
+      windowTexture.wrapS = windowTexture.wrapT = THREE.RepeatWrapping;
+      windowTexture.repeat.set(10, 10);
+
+      // 雷門をイメージしたランドマーク
+      const kaminarimon = new THREE.Group();
+
+      // 門の本体
+      const gateHeight = 100;
+      const gateWidth = 120;
+      const gateDepth = 30;
+
+      const woodMaterial = new THREE.MeshStandardMaterial({ color: 0x8B4513, roughness: 0.8, emissive: 0x000000 });
+      const roofTileMaterial = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.7 });
+      const redPostMaterial = new THREE.MeshStandardMaterial({ color: 0xFF0000, roughness: 0.6, emissive: 0x880000, emissiveIntensity: 0.1 });
+
+      // 柱
+      const pillarGeometry = new THREE.BoxGeometry(10, gateHeight, 10);
+      const pillar1 = new THREE.Mesh(pillarGeometry, redPostMaterial);
+      pillar1.position.set(-gateWidth / 2 + 5, gateHeight / 2, 0);
+      kaminarimon.add(pillar1);
+
+      const pillar2 = new THREE.Mesh(pillarGeometry, redPostMaterial);
+      pillar2.position.set(gateWidth / 2 - 5, gateHeight / 2, 0);
+      kaminarimon.add(pillar2);
+
+      // 上部の梁
+      const beamGeometry = new THREE.BoxGeometry(gateWidth, 10, gateDepth);
+      const beamMesh = new THREE.Mesh(beamGeometry, woodMaterial);
+      beamMesh.position.set(0, gateHeight + 5, 0);
+      kaminarimon.add(beamMesh);
+
+      // 屋根 (複数パーツで構成)
+      const roofBaseGeometry = new THREE.BoxGeometry(gateWidth + 20, 10, gateDepth + 20);
+      const roofBaseMesh = new THREE.Mesh(roofBaseGeometry, roofTileMaterial);
+      roofBaseMesh.position.set(0, gateHeight + 15, 0);
+      kaminarimon.add(roofBaseMesh);
+
+      const roofConeGeometry = new THREE.ConeGeometry(gateWidth / 2 + 10, 30, 4);
+      const roofConeMesh = new THREE.Mesh(roofConeGeometry, roofTileMaterial);
+      roofConeMesh.rotation.y = Math.PI / 4;
+      roofConeMesh.position.set(0, gateHeight + 40, 0);
+      kaminarimon.add(roofConeMesh);
+
+      // 提灯 (イメージ)
+      const lanternGeometry = new THREE.CylinderGeometry(15, 20, 30, 32);
+      const lanternMaterial = new THREE.MeshStandardMaterial({ color: 0xDC143C, emissive: 0xFF4500, emissiveIntensity: 1.5 });
+      const lanternMesh = new THREE.Mesh(lanternGeometry, lanternMaterial);
+      lanternMesh.position.set(0, gateHeight * 0.7, gateDepth / 2 + 5);
+      kaminarimon.add(lanternMesh);
+
+      kaminarimon.position.set(0, 0, 0); // 雷門は原点近くに配置
+      kaminarimon.scale.set(0.7, 0.7, 0.7);
+      kaminarimon.traverse(obj => {
+         if (obj.isMesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+         }
+      });
+      scene.add(kaminarimon);
+
+      // 浅草寺本堂をイメージしたランドマーク
+      const sensoujiHondo = new THREE.Group();
+      const hondoHeight = 150;
+      const hondoWidth = 200;
+      const hondoDepth = 100;
+
+      const hondoBodyGeometry = new THREE.BoxGeometry(hondoWidth, hondoHeight, hondoDepth);
+      const hondoBodyMaterial = new THREE.MeshStandardMaterial({ color: 0xA52A2A, roughness: 0.8, map: windowTexture.clone() }); // 赤茶色
+      const hondoBodyMesh = new THREE.Mesh(hondoBodyGeometry, hondoBodyMaterial);
+      hondoBodyMesh.position.y = hondoHeight / 2;
+      sensoujiHondo.add(hondoBodyMesh);
+
+      // 複数の層になった屋根をイメージ
+      for (let i = 0; i < 3; i++) {
+         const roofOffset = i * 20;
+         const currentRoofWidth = hondoWidth + 40 - i * 20;
+         const currentRoofDepth = hondoDepth + 40 - i * 20;
+         const currentRoofHeight = 20;
+
+         const roofGeometry = new THREE.BoxGeometry(currentRoofWidth, currentRoofHeight, currentRoofDepth);
+         const roofMesh = new THREE.Mesh(roofGeometry, roofTileMaterial);
+         roofMesh.position.set(0, hondoHeight + roofOffset + currentRoofHeight / 2 - 5, 0); // 屋根を少し重ねる
+         sensoujiHondo.add(roofMesh);
+      }
+
+      sensoujiHondo.position.set(0, 0, SHOPPING_STREET_LENGTH + 100); // 雷門から商店街の先に配置
+      sensoujiHondo.scale.set(0.8, 0.8, 0.8);
+      sensoujiHondo.traverse(obj => {
+         if (obj.isMesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+         }
+      });
+      scene.add(sensoujiHondo);
+
+      // ランダムな建物を生成
+      function createBuildingMesh(type, width, height, depth) {
+         const buildingGroup = new THREE.Group();
+         const baseMaterial = new THREE.MeshStandardMaterial({
+            color: new THREE.Color(type.color),
+            roughness: 0.9,
+            map: windowTexture,
+            emissive: new THREE.Color(0x000000),
+            emissiveIntensity: 0
+         });
+
+         const roofMaterial = new THREE.MeshStandardMaterial({
+            color: 0x555555, // 暗めの瓦屋根
+            roughness: 0.9
+         });
+
+         switch (type.name) {
+            case 'TraditionalHouse': // 伝統的な家屋（瓦屋根、木造）
+               const houseBodyHeight = height * 0.7;
+               const houseRoofHeight = height * 0.5;
+
+               const houseBodyGeometry = new THREE.BoxGeometry(width, houseBodyHeight, depth);
+               const houseBodyMesh = new THREE.Mesh(houseBodyGeometry, baseMaterial.clone());
+               houseBodyMesh.position.y = houseBodyHeight / 2;
+               houseBodyMesh.castShadow = true;
+               houseBodyMesh.receiveShadow = true;
+               buildingGroup.add(houseBodyMesh);
+
+               // 寄棟屋根をイメージ
+               const houseRoofGeometry = new THREE.ConeGeometry(Math.max(width, depth) * 0.7, houseRoofHeight, 4);
+               const houseRoofMesh = new THREE.Mesh(houseRoofGeometry, roofMaterial);
+               houseRoofMesh.rotation.y = Math.PI / 4; // 四角い屋根のように見せるため
+               houseRoofMesh.position.y = houseBodyHeight + houseRoofHeight / 2 - 5; // 少し低めに
+               houseRoofMesh.castShadow = true;
+               houseRoofMesh.receiveShadow = true;
+               buildingGroup.add(houseRoofMesh);
+
+               buildingGroup.position.y = 0;
+               break;
+            case 'ShopOrStall': // 店舗や屋台（平らな屋根、提灯など）
+               const shopHeight = height * (0.8 + Math.random() * 0.4);
+               const shopWidth = width * (1.2 + Math.random() * 0.6);
+               const shopDepth = depth * (0.8 + Math.random() * 0.4);
+               const shopGeometry = new THREE.BoxGeometry(shopWidth, shopHeight, shopDepth);
+               const shopMesh = new THREE.Mesh(shopGeometry, baseMaterial.clone());
+               shopMesh.position.y = shopHeight / 2;
+               shopMesh.castShadow = true;
+               shopMesh.receiveShadow = true;
+               buildingGroup.add(shopMesh);
+
+               // 看板
+               if (Math.random() < 0.7) {
+                  const signGeometry = new THREE.BoxGeometry(shopWidth * 0.7, shopHeight * 0.3, 2);
+                  const signMaterial = new THREE.MeshStandardMaterial({ color: 0x8B0000, emissive: 0xFF4500, emissiveIntensity: 0.8 });
+                  const signMesh = new THREE.Mesh(signGeometry, signMaterial);
+                  signMesh.position.set(0, shopHeight * 0.7, depth / 2 + 1);
+                  buildingGroup.add(signMesh);
+               }
+
+               // 提灯
+               if (Math.random() < 0.3) {
+                  const smallLanternGeometry = new THREE.CylinderGeometry(3, 4, 8, 16);
+                  const smallLanternMaterial = new THREE.MeshStandardMaterial({ color: 0xFFD700, emissive: 0xFFFF00, emissiveIntensity: 2.0 });
+                  const smallLanternMesh = new THREE.Mesh(smallLanternGeometry, smallLanternMaterial);
+                  smallLanternMesh.position.set(width * (Math.random() - 0.5), shopHeight + 5, depth / 2 + 1);
+                  buildingGroup.add(smallLanternMesh);
+               }
+
+               buildingGroup.position.y = 0;
+               break;
+            case 'PublicFacility': // 公共施設（少しモダンな和風建築）
+               const facilityHeight = height * (0.9 + Math.random() * 0.3);
+               const facilityWidth = width * (1.5 + Math.random() * 0.5);
+               const facilityDepth = depth * (1.2 + Math.random() * 0.3);
+
+               const facilityBodyGeometry = new THREE.BoxGeometry(facilityWidth, facilityHeight, facilityDepth);
+               const facilityBodyMesh = new THREE.Mesh(facilityBodyGeometry, baseMaterial.clone());
+               facilityBodyMesh.position.y = facilityHeight / 2;
+               facilityBodyMesh.castShadow = true;
+               facilityBodyMesh.receiveShadow = true;
+               buildingGroup.add(facilityBodyMesh);
+
+               // 少し飛び出た屋根
+               const facilityRoofGeometry = new THREE.BoxGeometry(facilityWidth + 10, 5, facilityDepth + 10);
+               const facilityRoofMesh = new THREE.Mesh(facilityRoofGeometry, roofMaterial);
+               facilityRoofMesh.position.y = facilityHeight;
+               facilityRoofMesh.castShadow = true;
+               facilityRoofMesh.receiveShadow = true;
+               buildingGroup.add(facilityRoofMesh);
+
+               buildingGroup.position.y = 0;
+               break;
+            default:
+               const defaultGeometry = new THREE.BoxGeometry(width, height, depth);
+               const defaultMesh = new THREE.Mesh(defaultGeometry, baseMaterial.clone());
+               defaultMesh.position.y = height / 2;
+               defaultMesh.castShadow = true;
+               defaultMesh.receiveShadow = true;
+               buildingGroup.add(defaultMesh);
+               buildingGroup.position.y = 0;
+               break;
+         }
+         return buildingGroup;
+      }
+
+      // 商店街の建物を配置
+      for (let i = 0; i < BUILDING_COUNT; i++) {
+         const type = BUILDING_TYPES[Math.floor(Math.random() * BUILDING_TYPES.length)];
+
+         const width = 15 + Math.random() * 10;
+         const height = type.minHeight + Math.random() * (type.maxHeight - type.minHeight);
+         const depth = 15 + Math.random() * 10;
+
+         const buildingGroup = createBuildingMesh(type, width, height, depth);
+         buildingGroup.userData = { type: type };
+
+         // 商店街の左右どちらかに配置
+         const side = Math.random() < 0.5 ? 1 : -1; // 1: 右, -1: 左
+         const xPosition = side * (SHOPPING_STREET_WIDTH / 2 + Math.random() * 20); // 通路から少し離して配置
+         const zPosition = 50 + Math.random() * SHOPPING_STREET_LENGTH; // 雷門の奥から浅草寺の手前まで
+
+         buildingGroup.position.x = xPosition;
+         buildingGroup.position.z = zPosition;
+
+         scene.add(buildingGroup);
+         buildings.push(buildingGroup);
+      }
+
+      // ========================================
+      // 7. 手の位置とジェスチャーを追跡する変数
+      // ========================================
+
+      let handX = 0.5;
+      let targetHandX = 0.5;
+      let handsDetected = 0;
+      let isClapping = false;
+
+
+      // ========================================
+      // 8. カメラの移動・視点制御
+      // ========================================
+      const keys = {};
+      const initialPrompt = document.getElementById('initial-prompt'); // 🔽 追加
+      let hasMoved = false; // 🔽 追加: ユーザーが操作したかどうかを追跡
+
+      // 🔽 変更: キー入力時にプロンプトを非表示にする
+      window.addEventListener('keydown', (e) => {
+         keys[e.key] = true;
+         if (!hasMoved && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+            initialPrompt.style.display = 'none';
+            hasMoved = true;
+         }
+      });
+      window.addEventListener('keyup', (e) => {
+         keys[e.key] = false;
+      });
+
+      let isDragging = false;
+      let previousMousePosition = { x: 0, y: 0 };
+      const rotationSpeed = 0.005;
+
+      // 🔽 変更: マウス操作時にプロンプトを非表示にする
+      canvas.addEventListener('mousedown', (e) => {
+         isDragging = true;
+         previousMousePosition = { x: e.clientX, y: e.clientY };
+         if (!hasMoved) {
+            initialPrompt.style.display = 'none';
+            hasMoved = true;
+         }
+      });
+
+      canvas.addEventListener('mousemove', (e) => {
+         if (!isDragging) return;
+         const deltaX = e.clientX - previousMousePosition.x;
+         const deltaY = e.clientY - previousMousePosition.y;
+
+         camera.rotation.y -= deltaX * rotationSpeed;
+
+         const newRotationX = camera.rotation.x - deltaY * rotationSpeed;
+         camera.rotation.x = Math.max(-Math.PI / 2 + 0.1, Math.min(Math.PI / 2 - 0.1, newRotationX));
+
+         previousMousePosition = { x: e.clientX, y: e.clientY };
+      });
+
+      canvas.addEventListener('mouseup', () => {
+         isDragging = false;
+      });
+
+      function moveCamera() {
+         const direction = new THREE.Vector3();
+         camera.getWorldDirection(direction);
+         direction.y = 0;
+         direction.normalize();
+
+         const right = new THREE.Vector3().crossVectors(direction, camera.up);
+
+         if (keys['ArrowUp']) {
+            camera.position.add(direction.multiplyScalar(MOVE_SPEED));
+         }
+         if (keys['ArrowDown']) {
+            camera.position.add(direction.multiplyScalar(-MOVE_SPEED));
+         }
+         if (keys['ArrowLeft']) {
+            camera.position.add(right.multiplyScalar(MOVE_SPEED));
+         }
+         if (keys['ArrowRight']) {
+            camera.position.add(right.multiplyScalar(-MOVE_SPEED));
+         }
+      }
+
+
+      // ========================================
+      // 9. MediaPipe Handsの初期化と拍手判定
+      // ========================================
+
+      const videoElement = document.getElementById('video');
+      const loadingElement = document.getElementById('loading');
+      const handStatusElement = document.getElementById('hand-status');
+
+      const hands = new Hands({
+         locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+         }
+      });
+
+      hands.setOptions({
+         maxNumHands: 2,
+         modelComplexity: 1,
+         minDetectionConfidence: 0.5,
+         minTrackingConfidence: 0.5
+      });
+
+      hands.onResults((results) => {
+         const multiHandLandmarks = results.multiHandLandmarks;
+         handsDetected = multiHandLandmarks ? multiHandLandmarks.length : 0;
+
+         if (handsDetected === 0) {
+            isClapping = false;
+            weatherState = 'none';
+            handStatusElement.innerHTML = '❌ 手を検出していません';
+            handStatusElement.classList.remove('detected');
+            return;
+         }
+
+         const primaryHand = multiHandLandmarks[0];
+         const primaryPalmCenter = primaryHand[9];
+         targetHandX = 1 - primaryPalmCenter.x;
+
+         // ジェスチャー判定関数
+         function isFist(landmarks) {
+            // 指先が付け根より下にあるか、距離が非常に近いかで判定 (簡易版)
+            // 実際には指先と付け根の距離を見るのが確実
+            const tips = [8, 12, 16, 20];
+            const bases = [5, 9, 13, 17];
+            let foldedCount = 0;
+            for (let i = 0; i < 4; i++) {
+               const dTip = Math.sqrt((landmarks[tips[i]].x - landmarks[0].x) ** 2 + (landmarks[tips[i]].y - landmarks[0].y) ** 2);
+               const dBase = Math.sqrt((landmarks[bases[i]].x - landmarks[0].x) ** 2 + (landmarks[bases[i]].y - landmarks[0].y) ** 2);
+               if (dTip < dBase) foldedCount++;
+            }
+            // 親指もチェック
+            const dThumbTip = Math.sqrt((landmarks[4].x - landmarks[17].x) ** 2 + (landmarks[4].y - landmarks[17].y) ** 2);
+            if (dThumbTip < 0.2) foldedCount++; // 親指が小指側に近い
+
+            return foldedCount >= 4;
+         }
+
+         function isThumbsUp(landmarks) {
+            // 親指が立っていて、他の指が閉じている
+            const dThumbTipY = landmarks[4].y;
+            const dIndexTipY = landmarks[8].y;
+            // 親指が一番上(yが小さい)
+            if (landmarks[4].y < landmarks[3].y && landmarks[3].y < landmarks[2].y) {
+               // 他の指が握られている
+               const tips = [8, 12, 16, 20];
+               let folded = 0;
+               for (let t of tips) {
+                  if (landmarks[t].y > landmarks[t - 2].y) folded++;
+               }
+               return folded >= 3;
+            }
+            return false;
+         }
+
+         function isThumbsDown(landmarks) {
+            // 親指が一番下
+            if (landmarks[4].y > landmarks[3].y && landmarks[3].y > landmarks[2].y) {
+               const tips = [8, 12, 16, 20];
+               let folded = 0;
+               for (let t of tips) {
+                  if (landmarks[t].y < landmarks[t - 2].y) folded++; // 逆向きなので判定注意（y座標が大きいのが下）
+               }
+               // 他の指は握られている(y座標的に上にある=値が小さい？いや、手首が上なら逆)
+               // 簡易的に手首との距離で判定
+               return true; // 簡略化
+            }
+            return false;
+         }
+
+         function isRock(landmarks) {
+            // 人差し指(8)と小指(20)が伸びていて、中指(12)薬指(16)が閉じている
+            const isIndexOpen = landmarks[8].y < landmarks[6].y;
+            const isPinkyOpen = landmarks[20].y < landmarks[18].y;
+            const isMiddleClosed = landmarks[12].y > landmarks[10].y;
+            const isRingClosed = landmarks[16].y > landmarks[14].y;
+            return isIndexOpen && isPinkyOpen && isMiddleClosed && isRingClosed;
+         }
+
+         if (handsDetected === 1) {
+            isClapping = false;
+            const lm = multiHandLandmarks[0];
+            let statusText = `✅ 片手を検出中<br>`;
+
+            // 右手かどうかはMediaPipeの結果からは単純にはわからない(左右反転してるので)。
+            // 画面上の見た目で判定。ここでは最初の1手で判定。
+
+            if (isFist(lm)) {
+               weatherState = 'snow';
+               statusText += `👊 <b>雪 (Snow)</b>`;
+            } else if (isThumbsUp(lm)) {
+               // 親指が上判定が難しい場合があるので、y座標比較
+               if (lm[4].y < lm[0].y) { // 手首より上ならUp
+                  weatherState = 'rainbow';
+                  statusText += `👍 <b>虹 (Rainbow)</b>`;
+               } else {
+                  weatherState = 'none';
+               }
+            } else {
+               weatherState = 'none';
+               statusText += `🖐️ ノーマル`;
+            }
+
+            handStatusElement.innerHTML = statusText;
+            handStatusElement.classList.add('detected');
+            return;
+         }
+
+         if (handsDetected === 2) {
+            const hand1 = multiHandLandmarks[0];
+            const hand2 = multiHandLandmarks[1];
+            const p1 = hand1[9];
+            const p2 = hand2[9];
+            const dist = Math.sqrt((p1.x - p2.x) ** 2 + (p1.y - p2.y) ** 2);
+
+            // 拝むポーズ判定: 手が近く、かつ指が上を向いている
+            const isPraying = (dist < 0.2) && (hand1[8].y < hand1[5].y) && (hand2[8].y < hand2[5].y);
+
+            // 拍手判定: 手が近く、横の距離が近い (既存ロジック)
+            const normalizedDistanceX = Math.abs(p1.x - p2.x);
+            isClapping = normalizedDistanceX < CLAP_THRESHOLD;
+
+            if (isClapping) {
+               weatherState = 'rain';
+               handStatusElement.innerHTML = `✅ 両手を検出中<br>👏 **拍手！** (雨降らし中)`;
+               handStatusElement.classList.add('detected');
+            } else {
+               weatherState = 'none';
+               handStatusElement.innerHTML = `✅ 両手を検出中<br>👐 両手ジェスチャー待機`;
+               handStatusElement.classList.add('detected');
+            }
+         }
+      });
+
+
+
+      // ========================================
+      // 10. Webカメラの起動
+      // ========================================
+
+      const camera_mediapipe = new Camera(videoElement, {
+         onFrame: async () => {
+            await hands.send({ image: videoElement });
+         },
+         width: 640,
+         height: 480
+      });
+
+      // 🔽 変更: カメラ起動完了後に初回操作プロンプトを表示
+      camera_mediapipe.start().then(() => {
+         loadingElement.style.display = 'none';
+         initialPrompt.style.display = 'block';
+      }).catch((error) => {
+         loadingElement.innerHTML = '⚠️ カメラの起動に失敗しました<br><small>' + error.message + '</small>';
+      });
+
+
+      // ========================================
+      // 11. 時間に応じた色の計算関数 (変更なし)
+      // ========================================
+
+      function getTimeOfDayColors(timeValue) {
+         let skyColor, fogColor, sunIntensity, moonIntensity, ambientIntensity, buildingLightProgress;
+
+         if (timeValue < 0.25) { // 深夜から夜明け
+            const t = timeValue / 0.25;
+            skyColor = new THREE.Color().lerpColors(
+               new THREE.Color(0x1a2a3a),
+               new THREE.Color(0x3a5a7a),
+               t
+            );
+            fogColor = skyColor.clone();
+            sunIntensity = 0.1 + t * 0.4;
+            moonIntensity = 1.0 * (1 - t);
+            ambientIntensity = 0.2 + t * 0.3;
+            buildingLightProgress = 1.0 - t * 0.5;
+
+         } else if (timeValue < 0.5) { // 朝から昼
+            const t = (timeValue - 0.25) / 0.25;
+            skyColor = new THREE.Color().lerpColors(
+               new THREE.Color(0x3a5a7a),
+               new THREE.Color(0x87ceeb),
+               t
+            );
+            fogColor = new THREE.Color().lerpColors(
+               new THREE.Color(0x80a0b0),
+               new THREE.Color(0xccddff),
+               t
+            );
+            sunIntensity = 0.5 + t * 1.0;
+            moonIntensity = 0;
+            ambientIntensity = 0.5 + t * 0.5;
+            buildingLightProgress = 0.5 - t * 0.5;
+         } else if (timeValue < 0.75) { // 昼から夕方
+            const t = (timeValue - 0.5) / 0.25;
+            skyColor = new THREE.Color().lerpColors(
+               new THREE.Color(0x87ceeb),
+               new THREE.Color(0xff8c00),
+               t
+            );
+            fogColor = new THREE.Color().lerpColors(
+               new THREE.Color(0xccddff),
+               new THREE.Color(0xffa07a),
+               t
+            );
+            sunIntensity = 1.5 - t * 0.5;
+            moonIntensity = 0;
+            ambientIntensity = 1.0 - t * 0.4;
+            buildingLightProgress = t * 0.3;
+         } else { // 夕方から夜
+            const t = (timeValue - 0.75) / 0.25;
+            skyColor = new THREE.Color().lerpColors(
+               new THREE.Color(0xff8c00),
+               new THREE.Color(0x1a2a3a),
+               t
+            );
+            fogColor = skyColor.clone();
+            sunIntensity = 1.0 * (1 - t);
+            moonIntensity = 1.0 * t;
+            ambientIntensity = 0.6 * (1 - t) + 0.2 * t;
+            buildingLightProgress = 0.3 + t * 0.7;
+         }
+         return { skyColor, fogColor, sunIntensity, moonIntensity, ambientIntensity, buildingLightProgress };
+      }
+
+
+      // ========================================
+      // 12. 天候エフェクト 
+      // ========================================
+
+      let rainIntensity = 0;
+      let snowIntensity = 0;
+
+      const rainElement = document.getElementById('rain-effect');
+      const snowElement = document.getElementById('snow-effect');
+      const flashElement = document.getElementById('lightning-flash');
+
+      // 3D雪パーティクル
+      const snowGeometry = new THREE.BufferGeometry();
+      const snowCount = 3000;
+      const snowPositions = new Float32Array(snowCount * 3);
+      for (let i = 0; i < snowCount; i++) {
+         snowPositions[i * 3] = (Math.random() - 0.5) * 1000;
+         snowPositions[i * 3 + 1] = Math.random() * 500;
+         snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 1000;
+      }
+      snowGeometry.setAttribute('position', new THREE.BufferAttribute(snowPositions, 3));
+      const snowMaterial3D = new THREE.PointsMaterial({
+         color: 0xffffff,
+         size: 2,
+         transparent: true,
+         opacity: 0.8
+      });
+      const snowPoints = new THREE.Points(snowGeometry, snowMaterial3D);
+      snowPoints.visible = false;
+      scene.add(snowPoints);
+
+      // 虹の作成
+      const rainbowGeometry = new THREE.TorusGeometry(400, 10, 16, 100, Math.PI);
+      const rainbowMaterial = new THREE.MeshBasicMaterial({
+         vertexColors: true,
+         transparent: true,
+         opacity: 0.0,
+         side: THREE.DoubleSide
+      });
+      // 頂点カラーで虹色を作成
+      const count = rainbowGeometry.attributes.position.count;
+      const colors = [];
+      const color = new THREE.Color();
+      for (let i = 0; i < count; i++) {
+         // 簡易的に色付け (実際にはUVなど使うけどここでは頂点インデックス依存で)
+         const hue = (i / count) * 4 % 1;
+         color.setHSL(hue, 1.0, 0.5);
+         colors.push(color.r, color.g, color.b);
+      }
+      rainbowGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      rainbowMesh = new THREE.Mesh(rainbowGeometry, rainbowMaterial);
+      rainbowMesh.position.set(0, -50, -200);
+      rainbowMesh.visible = false;
+      scene.add(rainbowMesh);
+
+
+      const rainPlaneGeometry = new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE);
+      const rainPlaneMaterial = new THREE.MeshBasicMaterial({
+         color: 0x555555,
+         transparent: true,
+         opacity: 0,
+         side: THREE.DoubleSide
+      });
+      const rainPlane = new THREE.Mesh(rainPlaneGeometry, rainPlaneMaterial);
+      rainPlane.rotation.x = -Math.PI / 2;
+      rainPlane.position.y = 0.1;
+      scene.add(rainPlane);
+
+      function updateWeather(delta) {
+         // 現在のweatherStateに基づいてターゲット値を設定
+         const targetRain = (weatherState === 'rain') ? 1.0 : 0.0;
+         const targetSnow = (weatherState === 'snow') ? 1.0 : 0.0;
+         const targetRainbow = (weatherState === 'rainbow') ? 0.8 : 0.0;
+
+         // 雨
+         rainIntensity += (targetRain - rainIntensity) * 0.05;
+         rainElement.style.opacity = Math.max(0, rainIntensity * 0.7);
+         rainPlane.material.opacity = rainIntensity * 0.1;
+
+         // 雪
+         snowIntensity += (targetSnow - snowIntensity) * 0.05;
+         snowElement.style.opacity = Math.max(0, snowIntensity * 0.4); // CSS雪は薄めに
+
+         // 3D雪アニメーション
+         if (snowIntensity > 0.01) {
+            snowPoints.visible = true;
+            const positions = snowPoints.geometry.attributes.position.array;
+            for (let i = 0; i < snowCount; i++) {
+               positions[i * 3 + 1] -= 20 * delta; // 落下
+               if (positions[i * 3 + 1] < 0) positions[i * 3 + 1] = 500;
+               // 風のゆらぎ
+               positions[i * 3] += Math.sin(Date.now() * 0.001 + i) * 0.1;
+            }
+            snowPoints.geometry.attributes.position.needsUpdate = true;
+            snowPoints.material.opacity = snowIntensity;
+         } else {
+            snowPoints.visible = false;
+         }
+
+         // 虹
+         if (targetRainbow > 0.1 || rainbowMesh.material.opacity > 0.01) {
+            rainbowMesh.visible = true;
+            rainbowMesh.material.opacity += (targetRainbow - rainbowMesh.material.opacity) * 0.02;
+         } else {
+            rainbowMesh.visible = false;
+         }
+      }
+
+      let clock = new THREE.Clock();
+
+      // ========================================
+      // 13. メインアニメーションループ
+      // ========================================
+
+      function animate() {
+         requestAnimationFrame(animate);
+
+         const delta = clock.getDelta();
+
+         // 時間操作 (手のX座標)
+         handX += (targetHandX - handX) * HAND_SMOOTHING;
+
+         const currentTime = handX * (TIME_END - TIME_START) + TIME_START;
+         const timeValue = (currentTime - TIME_START) / (TIME_END - TIME_START);
+
+         const hours = Math.floor(currentTime);
+         const minutes = Math.floor((currentTime - hours) * 60).toString().padStart(2, '0');
+
+         document.getElementById('current-time').textContent = `${hours}:${minutes}`;
+
+         const { skyColor, fogColor, sunIntensity, moonIntensity, ambientIntensity, buildingLightProgress } = getTimeOfDayColors(timeValue);
+
+         scene.background = skyColor;
+         scene.fog = new THREE.Fog(fogColor, 200, 1000);
+         ambientLight.intensity = ambientIntensity;
+
+         // 太陽と月の位置を計算
+         const fullCircleAngle = timeValue * Math.PI * 2;
+
+         const sunX = Math.cos(fullCircleAngle - Math.PI / 2) * SUN_DISTANCE;
+         const sunY = Math.sin(fullCircleAngle - Math.PI / 2) * SUN_DISTANCE;
+         sun.position.set(sunX, sunY, 0);
+         sunLight.position.copy(sun.position);
+         sunLight.intensity = sunIntensity;
+
+         const moonX = Math.cos(fullCircleAngle + Math.PI / 2) * SUN_DISTANCE;
+         const moonY = Math.sin(fullCircleAngle + Math.PI / 2) * SUN_DISTANCE;
+         moon.position.set(moonX, moonY, 0);
+         moonLight.position.copy(moon.position)
+         moonLight.intensity = moonIntensity;
+
+         // 建物とランドマークの発光を調整 (昼夜のみ)
+         buildings.forEach(buildingGroup => {
+            if (buildingGroup.userData.type) {
+               const type = buildingGroup.userData.type;
+               const windowLightColor = new THREE.Color(type.windowLight);
+
+               buildingGroup.traverse(child => {
+                  if (child.isMesh && child.material && child.material.emissive) {
+                     child.material.emissive.copy(windowLightColor).multiplyScalar(buildingLightProgress * type.lightIntensity);
+                  }
+               });
+            }
+         });
+
+         // 雷門と浅草寺本堂の発光を調整
+         if (kaminarimon) {
+            kaminarimon.traverse(child => {
+               if (child.isMesh && child.material) {
+                  // 提灯の発光
+                  if (child.material.color.equals(new THREE.Color(0xDC143C))) {
+                     child.material.emissive.copy(new THREE.Color(0xFF4500)).multiplyScalar(buildingLightProgress * 2.0);
+                  }
+                  // 赤い柱の発光
+                  else if (child.material.color.equals(new THREE.Color(0xFF0000))) {
+                     child.material.emissive.copy(new THREE.Color(0x880000)).multiplyScalar(buildingLightProgress * 0.5);
+                  }
+               }
+            });
+         }
+
+         if (sensoujiHondo) {
+            sensoujiHondo.traverse(child => {
+               if (child.isMesh && child.material) {
+                  // 本堂も夜間には光るように
+                  child.material.emissive.copy(new THREE.Color(0xFFA07A)).multiplyScalar(buildingLightProgress * 0.8);
+               }
+            });
+         }
+
+         // 天候の管理 (拍手で制御)
+         updateWeather(delta);
+
+         moveCamera();
+
+         renderer.render(scene, camera);
+      }
+
+      animate();
+
+      window.addEventListener('resize', () => {
+         camera.aspect = window.innerWidth / window.innerHeight;
+         camera.updateProjectionMatrix();
+         renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+   </script>
+</body>
+
+</html>
